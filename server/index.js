@@ -4437,10 +4437,24 @@ async function dfsPost(creds, pathSeg, tasks) {
     const res = await fetch(`${DFS_BASE}/serp/${pathSeg}/task_post`, {
       method: "POST", headers, body: JSON.stringify(chunk), signal: AbortSignal.timeout(60000),
     });
-    if (!res.ok) throw new Error(`DataForSEO HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    for (const t of (await res.json()).tasks || []) {
+    /* DataForSEO answers HTTP 500 when every task of a batch failed, and still
+       lists each task with its own reason. That reason is the useful part
+       ("40501 Invalid Field …", "50000 Internal Error"); the first 200
+       characters of the raw answer, which is what used to be kept, never
+       reached it. So the answer is read whatever the HTTP status says, and
+       only an answer that names no task is thrown. */
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { /* not JSON: thrown below */ }
+    if (res.status === 401 || res.status === 402 || res.status === 403 || !Array.isArray(data?.tasks) || !data.tasks.length) {
+      if (res.ok && data) continue;
+      throw new Error(`DataForSEO HTTP ${res.status}: ${String(data?.status_message && data.status_code !== 20000 ? data.status_message : text).slice(0, 200)}`);
+    }
+    let named = 0;
+    for (const t of data.tasks) {
       const idx = parseInt(String(t.data?.tag ?? ""), 10);
       if (!(idx >= 0 && idx < tasks.length)) continue;
+      named += 1;
       /* 20100 = created. Anything else failed at creation, which DataForSEO
          does not bill for — surfaced so it is not silently retried forever. */
       /* `reused` = DataForSEO handed back an older task instead of creating one.
@@ -4450,6 +4464,8 @@ async function dfsPost(creds, pathSeg, tasks) {
         ? { taskId: t.id, reused: taskAgeMin(t.id) > REUSED_AFTER_MIN }
         : { error: `task ${t.status_code}: ${t.status_message}` };
     }
+    /* a refusal that did not echo the tasks back: every task of the batch carries the first reason given */
+    if (!res.ok && !named) { const why = `task ${data.tasks[0].status_code}: ${data.tasks[0].status_message}`; for (let k = i; k < Math.min(i + 100, tasks.length); k++) out[k] = { error: why }; }
   }
   return out;
 }
@@ -4721,29 +4737,15 @@ async function handleRankStart(body) {
       device: (e.device || "Desktop").toLowerCase(),
       os: e.device === "Mobile" ? "android" : "windows",
       depth,
-      /* STOP CRAWLING ONCE THE SITE IS FOUND — in the shape DataForSEO
-         actually accepts.
-
-         The first version sent stop_crawl_on_match as a BOOLEAN with
-         match_type/match_value as top-level fields. The API spec wants an
-         ARRAY of target objects; the malformed fields were silently ignored,
-         every task crawled the full depth, and the account's own bill proves
-         it: 49 of the last 55 organic tasks charged the full $0.00465 and not
-         one charged the $0.0006 base — including keywords ranking #5.
-
-         find_targets_in is pinned to organic on purpose: without it a match
-         in the LOCAL PACK on page one could stop the crawl before the organic
-         listing is reached, and a site ranking organically at #35 would be
-         reported as unranked. `position` measures organic; only organic may
-         stop the crawl. with_subdomains mirrors the parser, which counts
-         subdomain hits as ranking. */
-      ...(engine === "google" && e.domain ? {
-        stop_crawl_on_match: [{
-          match_type: "with_subdomains",
-          match_value: String(e.domain).replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, ""),
-        }],
-        find_targets_in: ["organic"],
-      } : {}),
+      /* NO stop_crawl_on_match. It used to be sent here (with find_targets_in)
+         so a crawl ended on the page where the site was found and a keyword
+         on page one cost the $0.0006 base instead of the full depth. On
+         2 Dec 2026 DataForSEO stopped accepting it for Google ("40501 Invalid
+         Field: 'stop_crawl_on_match' is not supported for the 'google' search
+         engine; please remove this parameter") and dropped it from its
+         documentation, so every Google task was refused at creation and no
+         keyword was scanned at all. Every task now crawls the depth asked
+         for and is billed for the pages it reads. */
       /* ties the result to the project and keyword, so a late or duplicated
          delivery updates the right row instead of being matched by position */
       tag: `${String(body.projectId || "proj").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)}|${String(e.id).slice(0, 40)}`,
@@ -4932,10 +4934,7 @@ function buildRankTask(e, engine, loc, depth, projectId) {
     device: (e.device || "Desktop").toLowerCase(),
     os: e.device === "Mobile" ? "android" : "windows",
     depth,
-    ...(engine === "google" && e.domain ? {
-      stop_crawl_on_match: [{ match_type: "with_subdomains", match_value: String(e.domain).replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") }],
-      find_targets_in: ["organic"],
-    } : {}),
+    /* no stop_crawl_on_match: DataForSEO refuses it for Google since 2 Dec 2026 (see buildTask in handleRerun) */
     tag: `${String(projectId || "proj").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)}|${String(e.entryId || e.id).slice(0, 40)}`,
     ...(loc ? { location_code: loc.code } : { location_name: [e.city?.city, e.city?.region, e.city?.country].filter(Boolean).join(",") }),
     ...(engine === "google" && SE_DOMAINS[e.city?.country] ? { se_domain: SE_DOMAINS[e.city.country] } : {}),
@@ -4997,6 +4996,8 @@ function applyRunResults(run, items) {
   return n;
 }
 const transientDfs = (msg) => /4050[0-9]|4020[256]|internal error|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket|HTTP 5\d\d|HTTP 429|fetch failed|aborted/i.test(String(msg || ""));
+/* the request itself is wrong (a field DataForSEO does not accept): posting it again gets the same answer */
+const requestFaultDfs = (msg) => /\b4050[1-6]\b/.test(String(msg || "")) && /invalid field|unknown field|not supported|please remove/i.test(String(msg || ""));
 const dupLimitDfs = (msg) => /4020[56]|duplicate task limit/i.test(String(msg || ""));
 const fundsDfs = (msg) => /4020[0-9]|insufficient|balance|not enough money|payment/i.test(String(msg || ""));
 let runTickBusy = false;
@@ -5054,6 +5055,7 @@ async function processRun(run) {
       if (p.taskId) { it.taskId = p.taskId; it.reused = !!p.reused; it.status = "posted"; it.postedAt = Date.now(); it.error = null; if (!p.reused) run.billedTasks++; }
       else if (/location/i.test(p.error || "") && !it.locFallback) { it.locFallback = true; it.attempts++; it.nextAt = Date.now() + 5e3; it.error = p.error; }
       else if (dupLimitDfs(p.error)) { it.nextAt = Date.now() + 60 * 60e3; it.error = String(p.error).slice(0, 160); }   // not an attempt: wait out the hour
+      else if (requestFaultDfs(p.error)) { it.attempts++; it.status = "failed"; it.error = String(p.error).slice(0, 200); }   // waiting cannot fix it: say so now
       else { it.attempts++; it.nextAt = Date.now() + runBackoff(it.attempts); it.error = String(p.error || "task not created").slice(0, 160); }
     });
     saveRun(run);
@@ -5112,7 +5114,7 @@ async function processRun(run) {
         if (/40601|handed/i.test(got.error) && !it.recovered) { liveNeeded.push(it); return; }
         if (/40102/.test(got.error)) { land(it, { result: [{ items: [] }] }); return; }   // "No Search Results" = genuinely unranked
         it.attempts++; it.error = got.error.slice(0, 160);
-        if (transientDfs(got.error) && it.attempts < RUN_MAX_ATTEMPTS) { it.status = "pending"; it.nextAt = Date.now() + runBackoff(it.attempts); it.taskId = null; }
+        if (transientDfs(got.error) && !requestFaultDfs(got.error) && it.attempts < RUN_MAX_ATTEMPTS) { it.status = "pending"; it.nextAt = Date.now() + runBackoff(it.attempts); it.taskId = null; }
         else it.status = "failed";
         return;
       }
@@ -5162,7 +5164,8 @@ async function tickRankSchedule() {
     if (!core) return;
     const now = Date.now();
     const recentFail = new Map();            // entryId → last failed time (6 h cool-down)
-    for (const r of listRuns()) if (!runActive(r) && r.finishedAt && now - r.finishedAt < 6 * 3600e3) for (const it of r.items) if (it.status === "failed") recentFail.set(it.entryId, r.finishedAt);
+    /* a keyword that failed only because DataForSEO refused a field this server no longer sends is not cooling down: it never ran */
+    for (const r of listRuns()) if (!runActive(r) && r.finishedAt && now - r.finishedAt < 6 * 3600e3) for (const it of r.items) if (it.status === "failed" && !REFUSED_FIELD.test(it.error || "") && !/HTTP 500: \{"version"/.test(it.error || "")) recentFail.set(it.entryId, r.finishedAt);
     for (const c of core.clients || []) for (const p of c.projects || []) {
       if (p.demoMode !== false || p.archived) continue;
       const tracking = perf[p.id]?.tracking || [];
@@ -5179,6 +5182,21 @@ async function tickRankSchedule() {
   } catch (e) { console.log("[rank-schedule]", String(e?.message || e).slice(0, 160)); }
   finally { schedTickBusy = false; }
 }
+/* One repair at start-up. From 2 Dec 2026 every Google keyword was refused at
+   creation over a field that is no longer sent, and the runs holding them
+   were backing off for up to an hour between tries, or had used most of
+   their ten attempts. They are due now, with their attempts given back. */
+const REFUSED_FIELD = /stop_crawl_on_match|find_targets_in/;
+function releaseRefusedRuns() {
+  let n = 0;
+  for (const run of listRuns().filter(runActive)) {
+    let touched = false;
+    for (const it of run.items) if (it.status === "pending" && it.attempts > 0 && (REFUSED_FIELD.test(it.error || "") || /HTTP 500|internal error/i.test(it.error || ""))) { it.attempts = 0; it.nextAt = 0; it.error = null; touched = true; n += 1; }
+    if (touched) { if (run.status === "paused") { run.status = "running"; run.resumeAt = null; run.reason = null; } saveRun(run); }
+  }
+  if (n) console.log(`[rank-run] ${n} keyword(s) held back by a field DataForSEO refused are due again`);
+}
+try { releaseRefusedRuns(); } catch (e) { console.log("[rank-run] release:", String(e?.message || e).slice(0, 120)); }
 setInterval(() => tickRankRuns().catch(() => {}), 15000);
 setInterval(() => tickRankSchedule().catch(() => {}), 10 * 60e3);
 setTimeout(() => { tickRankRuns().catch(() => {}); tickRankSchedule().catch(() => {}); }, 5000);
