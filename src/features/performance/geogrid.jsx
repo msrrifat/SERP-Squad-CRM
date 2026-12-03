@@ -819,7 +819,7 @@ export function GeoGridView({ project, accent, onUpdate, dfs, placesKey, tracked
               mode: rp.scanMode === "live" ? "live" : "queue",
             }),
           });
-          if (res.ok) { const d = await res.json(); grids = d.grids || { [rp.keywords[0]]: d.points }; live = true; scanMeta = { mode: d.mode, scanned: d.scanned, failed: d.failed, errors: d.errors }; }
+          if (res.ok) { const d = await res.json(); grids = d.grids || { [rp.keywords[0]]: d.points }; live = true; scanMeta = { mode: d.mode, scanned: d.scanned, failed: d.failed, errors: d.errors, ...(d.viaLive > 0 ? { viaLive: d.viaLive } : {}) }; }
           else {
             /* every non-OK status is reported — including the ones that used to
                have no branch and silently became demo data */
@@ -1201,6 +1201,7 @@ function ReportView({ report: rp, biz, accent, onBack, onRun, onEdit, onDeleteSn
       {snap && snap.live && snap.failed === 0 && snap.scanned > 0 && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-[11px] text-emerald-800">
           <b>Complete scan.</b> All {snap.scanned} coordinate-targeted requests returned{snap.mode === "queue" ? " (economy mode)" : ""}.
+          {snap.mode === "queue" && snap.viaLive > 0 && <> DataForSEO's queue did not deliver {snap.viaLive === snap.scanned ? "them" : `${snap.viaLive} of them`}, so {snap.viaLive === 1 ? "that one was" : "those were"} collected on its live endpoint, which costs about three times as much per point.</>}
         </div>
       )}
 

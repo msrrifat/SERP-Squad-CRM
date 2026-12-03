@@ -228,22 +228,52 @@ async function dfsQueue(creds, pathSeg, tasks, { budgetMs = 480000, pollMs = 800
   const out = new Array(tasks.length).fill(null);
   const pending = new Map(); // DataForSEO task id → index into `tasks`
   const headers = { Authorization: authHeader(creds), "Content-Type": "application/json" };
+  let strikes = 0, queueDown = false;
   for (let i = 0; i < tasks.length; i += 100) { // API cap: 100 tasks per POST
     /* the tag carries BOTH the batch index (how a result finds its task here)
        and whatever the caller set (project + keyword/cell, so a late or
        duplicated delivery updates the right row). Index first, so parseInt
        still recovers it. */
-    const chunk = tasks.slice(i, i + 100).map((t, j) => ({ priority: 1, ...t, tag: `${i + j}${t.tag ? "~" + t.tag : ""}` }));
-    const res = await fetch(`${DFS_BASE}/serp/${pathSeg}/task_post`, {
-      method: "POST", headers, body: JSON.stringify(chunk), signal: AbortSignal.timeout(35000),
-    });
-    if (!res.ok) throw new Error(`DataForSEO HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    for (const t of (await res.json()).tasks || []) {
-      const idx = parseInt(String(t.data?.tag ?? ""), 10);
-      if (!(idx >= 0 && idx < tasks.length)) continue;
-      if (t.status_code === 20100) pending.set(t.id, idx); // 20100 = Task Created
-      else out[idx] = { error: `task ${t.status_code}: ${t.status_message}` };
+    let chunk = tasks.slice(i, i + 100).map((t, j) => ({ priority: 1, ...t, tag: `${i + j}${t.tag ? "~" + t.tag : ""}` }));
+    /* A POST that DataForSEO refuses must not end the scan. It used to: any
+       non-200 answer threw, so one "HTTP 500, every task 50000 Internal
+       Error" from their queue became "Live scan failed" with the raw JSON,
+       and not one point was collected. A 5xx is theirs and usually passes, so
+       the tasks it did not create are posted again (twice, with a pause).
+       What still was not created is handed back as failed, and the caller
+       finishes it on the live endpoint. Only a bad login or an empty balance
+       stops everything, because posting again cannot fix those. */
+    const tries = queueDown ? 1 : 3;
+    let lastErr = "";
+    const made = new Set(), settled = new Set();   // created, or refused for a reason that posting again cannot change
+    for (let attempt = 0; attempt < tries && chunk.length; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+      let res, data = null;
+      try {
+        res = await fetch(`${DFS_BASE}/serp/${pathSeg}/task_post`, { method: "POST", headers, body: JSON.stringify(chunk), signal: AbortSignal.timeout(35000) });
+        data = await res.json().catch(() => null);
+      } catch (e) { lastErr = `DataForSEO could not be reached (${String(e?.message || e).slice(0, 80)})`; continue; }
+      if (res.status === 401 || res.status === 402 || res.status === 403) throw new Error(`DataForSEO HTTP ${res.status}: ${res.status === 402 ? "insufficient balance" : "the login was not accepted"}`);
+      const listed = Array.isArray(data?.tasks) ? data.tasks : [];
+      if (!listed.length) { lastErr = `DataForSEO HTTP ${res.status}${data?.status_message && data.status_code !== 20000 ? `: ${String(data.status_message).slice(0, 120)}` : ""}`; continue; }
+      for (const t of listed) {
+        const idx = parseInt(String(t.data?.tag ?? ""), 10);
+        if (t.status_code !== 20100) lastErr = `task ${t.status_code}: ${t.status_message}`;
+        if (!(idx >= i && idx < i + 100 && idx < tasks.length)) continue;
+        if (t.status_code === 20100) { pending.set(t.id, idx); out[idx] = null; made.add(idx); } // 20100 = Task Created
+        else {
+          out[idx] = { error: `task ${t.status_code}: ${t.status_message}` };
+          /* 5xxxx is DataForSEO's own failure and worth another post; 4xxxx is this task (a location it does not accept, a bad field) and would fail the same way */
+          if (!(t.status_code >= 50000)) settled.add(idx);
+        }
+      }
+      /* posted again: what failed on their side, and anything the answer did not name at all */
+      chunk = chunk.filter((c) => { const idx = parseInt(c.tag, 10); return !made.has(idx) && !settled.has(idx); });
     }
+    for (const c of chunk) { const idx = parseInt(c.tag, 10); if (!out[idx]) out[idx] = { error: lastErr || "the task was not created" }; }
+    if (chunk.length) console.log(`[dfs] task_post ${pathSeg}: ${chunk.length} of ${Math.min(100, tasks.length - i)} tasks not created (${lastErr})`);
+    /* two batches in a row with nothing created: the queue is not taking work, so the rest is posted once each without the pauses */
+    if (!made.size) { if (++strikes >= 2) queueDown = true; } else strikes = 0;
   }
   const total = tasks.length;
   const collect = async (id) => {
@@ -5350,10 +5380,12 @@ async function handleGeoGrid(body) {
      empty Maps SERP for that coordinate. Re-running it live costs money to be
      told the same thing again, so those points are left out of the retry. */
   const noResults = (r) => /\b40102\b|no search results/i.test(String(r?.error || ""));
+  let viaLive = 0;       // points the queue did not deliver and the live endpoint did (they cost the live price)
   const missIdx = results.map((r, i) => (!r?.task && !noResults(r) ? i : -1)).filter((i) => i >= 0);
   if (missIdx.length && (mode === "queue" || missIdx.length < tasks.length)) {
-    const retry = await dfsLivePool(creds, "google/maps", missIdx.map((i) => tasks[i]), { concurrency: 5, attempts: 2 });
-    retry.forEach((r, j) => { if (r?.task) results[missIdx[j]] = r; });
+    /* a few holes are closed gently; when the queue took little or nothing the whole grid runs here, so it runs wider */
+    const retry = await dfsLivePool(creds, "google/maps", missIdx.map((i) => tasks[i]), { concurrency: missIdx.length > 60 ? 10 : 5, attempts: 2 });
+    retry.forEach((r, j) => { if (r?.task) { results[missIdx[j]] = r; viaLive += 1; } else if (r?.error && !results[missIdx[j]]?.error) results[missIdx[j]] = r; });
   }
 
   const grids = {};
@@ -5378,13 +5410,16 @@ async function handleGeoGrid(body) {
   const all = Object.values(grids).flat();
   const failed = all.filter((p) => p.error).length;
   if (failed === all.length) {
-    return [502, { error: "provider_error", detail: Object.keys(errCounts)[0] || "scan failed" }];
+    const first = Object.keys(errCounts)[0] || "scan failed";
+    /* 5xxxx and HTTP 5xx are DataForSEO's own failures: say so, in words, instead of handing over their raw answer */
+    const theirs = /\btask 5\d{4}\b|HTTP 5\d\d|could not be reached|timeout/i.test(first);
+    return [502, { error: "provider_error", detail: theirs ? `DataForSEO could not run the scan: it answered "${first}" for every point, on its queue and on its live endpoint. That is a fault on DataForSEO's side, not in the report's setup. Wait a few minutes and scan again.` : first }];
   }
   /* `points` kept for single-keyword callers (older client bundles) */
   return [200, { live: true, mode, grids, points: grids[keywords[0]], size, spacingKm, zoom,
     /* the client shows this verbatim: a partially-failed grid must never look
        like a complete one */
-    scanned: all.length - failed, failed, errors: errCounts,
+    scanned: all.length - failed, failed, errors: errCounts, viaLive,
     /* counted and named, so "no local results here" is never presented as a
        scan that went wrong */
     empty: all.filter((p) => p.noResults).length, checkedAt: Date.now() }];
