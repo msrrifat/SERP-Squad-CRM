@@ -235,6 +235,52 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
   const fmtD2 = (d) => d.toLocaleDateString("en", { month: "short", day: "numeric" });
   const rangeLabel = `${fmtD2(startD)} – ${fmtD2(endD)}, ${endD.getFullYear()}`;
   const prevLabel = hasPrev ? `${fmtD2(prevStartD)} – ${fmtD2(prevEndD)}` : null;
+  /* ---- Search Console QUERIES for the selected window --------------------
+     The query table used to read `data.topQueries`, which the live loader
+     fills from one fixed 480-day pull — so the table showed the same sixteen
+     months whatever date range the report was set to. The window fetch above
+     already brings every query for the exact dates; the table reads that.
+     Demo projects scale their sample by the same daily series the KPI cards
+     use, so the table moves with the range there too. */
+  const gscQueryBase = useMemo(() => {
+    /* while a new window loads, the rows on hand belong to the OLD dates */
+    if (isReal && gscBusy) return [];
+    if (isReal) return (gsc?.queries || []).map((q) => ({ ...q, ctr: q.ctr ?? (q.impressions ? q.clicks / q.impressions : 0) }));
+    const m12 = data.months?.[12]?.gsc || {};
+    const kC = m12.clicks ? rSumD("gscClicks", (m) => m.gsc.clicks) / m12.clicks : 0;
+    const kI = m12.impressions ? rSumD("gscImpressions", (m) => m.gsc?.impressions || 0) / m12.impressions : 0;
+    return (data.topQueries || []).map((q) => {
+      const clicks = Math.round(q.clicks * kC), impressions = Math.max(clicks, Math.round(q.impressions * kI));
+      return { query: q.query, clicks, impressions, position: q.position, ctr: impressions ? clicks / impressions : 0 };
+    }).filter((q) => q.impressions > 0);
+  }, [isReal, gsc, gscBusy, data, range.start, range.end]); // eslint-disable-line
+  /* the rows one GSC query table shows: its filters, its order, its row limit.
+     Cached per setting, because pagination asks for the count many times. */
+  const GSC_ALL_CAP = 1000;   // "all" on a busy site is thousands of rows — a report nobody prints
+  const gscRowCache = useMemo(() => new Map(), [gscQueryBase]);
+  const gscRowsFor = (b) => {
+    const ck = [b.limit || "all", b.qClicks || "any", b.qPos || "any", b.qSort || "clicks", b.qHide || ""].join("|");
+    if (gscRowCache.has(ck)) return gscRowCache.get(ck);
+    const hide = String(b.qHide || "").toLowerCase().split(",").map((w) => w.trim()).filter(Boolean);
+    const minC = b.qClicks || "any", pos = b.qPos || "any";
+    let rows = gscQueryBase.filter((q) => {
+      if (minC === "0" ? q.clicks > 0 : minC !== "any" && q.clicks < +minC) return false;
+      const p2 = Math.round(q.position);   // the position the table prints
+      if (pos === "11-20" ? !(p2 >= 11 && p2 <= 20) : pos === "21+" ? !(p2 > 20) : pos !== "any" && !(p2 <= +pos)) return false;
+      if (hide.length) { const ql = String(q.query).toLowerCase(); if (hide.some((w) => ql.includes(w))) return false; }
+      return true;
+    });
+    const by = b.qSort || "clicks";
+    rows = [...rows].sort((x, y) => by === "position" ? (x.position - y.position) || (y.impressions - x.impressions)
+      : by === "impressions" ? (y.impressions - x.impressions) || (y.clicks - x.clicks)
+      : by === "ctr" ? (y.ctr - x.ctr) || (y.clicks - x.clicks)
+      : (y.clicks - x.clicks) || (y.impressions - x.impressions));
+    const matched = rows.length;
+    const lim = b.limit && b.limit !== "all" ? +b.limit : GSC_ALL_CAP;
+    const out = { rows: rows.slice(0, lim), matched, all: gscQueryBase.length };
+    gscRowCache.set(ck, out);
+    return out;
+  };
   /* rank metrics are daily already — evaluate at the window ends */
   const daysAgoOf = (d) => Math.max(0, Math.round((todayD - d) / MS));
   /* Position of a keyword on a given day. Real projects hold a DATED scan
@@ -567,12 +613,21 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
        nothing here can start a chase. */
     if (changed && passRef.current < 2) { passRef.current += 1; setMeasureTick((x) => x + 1); }
   });
-  const attachBlockRef = (id) => (el) => {
+  /* ONE ref callback per block, kept for as long as the block is on a page.
+     A fresh function on every render made React detach and re-attach every
+     block each time, and a ResizeObserver reports once for every element it
+     starts observing — so each render scheduled the next one, about eight
+     times a second for as long as the builder was open. Harmless on a short
+     report, a real drag once a table holds a hundred rows. The callbacks are
+     never dropped while the builder is open: dropping one on detach hands the
+     block a new function on the next render, which is the same loop again. */
+  const refCbs = useRef({});
+  const attachBlockRef = (id) => (refCbs.current[id] ||= (el) => {
     const prev = blockRefs.current[id];
-    if (prev && roRef.current) roRef.current.unobserve(prev);
+    if (prev && prev !== el && roRef.current) roRef.current.unobserve(prev);
     blockRefs.current[id] = el;
     if (el && roRef.current) roRef.current.observe(el);
-  };
+  });
   /* Blocks that are ROWS of data can be divided across pages; everything else
      (a chart, a KPI strip, an image) has to travel whole. A table taller than
      one page used to be placed anyway and simply overflowed its A4 box, which
@@ -678,6 +733,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       /* row counts for the data tables come from the same sources the renderer
          uses, so they are known before anything is drawn */
       if (b.kind === "rank") return rankRowsFor(tracking, b).rows.length;
+      if (b.kind === "gscQueries") return gscRowsFor(b).rows.length;
       return 0;   // the remaining kinds are short by construction
     }
     if (b.type === "rankReport") {
@@ -717,7 +773,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
   const [probeTick, setProbeTick] = useState(0);
   const probeBlocks = useMemo(
     () => blocks.filter((b) => SPLITTABLE[b.type] !== undefined && totalRowsOf(b) > probeFloorOf(b)),
-    [blocks]); // eslint-disable-line
+    [blocks, gscQueryBase]); // eslint-disable-line
   useLayoutEffect(() => {
     const root = probeRef.current;
     if (!root) return;
@@ -901,7 +957,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       }
     });
     return out;
-  }, [blocks, measureTick, frameTick, probeTick]); // eslint-disable-line
+  }, [blocks, measureTick, frameTick, probeTick, gscQueryBase]); // eslint-disable-line
 
   /* the brand bar every page carries */
   const PageHeader = () => (
@@ -1078,15 +1134,37 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       </div>
       );
     }
-    if (b.kind === "gscQueries") return (
-      <table className="w-full text-[12.5px]">
-        <thead><tr className="border-b border-gray-100"><th className={th}>Query</th><th className={th}>Clicks</th><th className={th}>Impressions</th><th className={th}>Position</th></tr></thead>
-        <tbody>{cap(data.topQueries).map((q, i) => (
-          <tr key={i}><td className={td + " font-medium"}>{q.query}</td><td className={td + " ll-mono"}>{fmt(q.clicks)}</td>
-            <td className={td + " ll-mono"}>{fmt(q.impressions)}</td><td className={td}><RankChip pos={Math.round(q.position)} /></td></tr>
-        ))}</tbody>
-      </table>
-    );
+    if (b.kind === "gscQueries") {
+      /* every state says what it is — an empty table on a real project used to
+         look like a broken date picker */
+      const hint = (t) => <div className="px-3 py-3 text-[12px] text-gray-400">{t}</div>;
+      if (isReal && !gscReady) return hint("Search Console is not connected for this project — connect Google in Performance Studio → Website Performance to list its queries.");
+      if (isReal && gscBusy) return hint(`Loading Search Console queries for ${rangeLabel}…`);
+      if (isReal && gsc?.error) return hint(`Search Console: ${gsc.error}`);
+      const qr = gscRowsFor(b);
+      const part = sliceRows(b, qr.rows);
+      const from = b._rowTo != null ? b._rowFrom : 0;
+      const narrowed = (b.qClicks && b.qClicks !== "any") || (b.qPos && b.qPos !== "any") || String(b.qHide || "").trim();
+      return (
+        <div>
+          <table className="w-full text-[12.5px]" style={{ tableLayout: "fixed" }}>
+            <colgroup><col />{[72, 96, ...(b.showCtr ? [64] : []), 78].map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
+            <thead><tr className="border-b border-gray-100"><th className={th}>Query</th><th className={th}>Clicks</th><th className={th}>Impressions</th>{b.showCtr && <th className={th}>CTR</th>}<th className={th}>Position</th></tr></thead>
+            <tbody>{part.map((q, i) => (
+              <tr key={from + i} data-rbrow><td className={td + " break-words font-medium"}>{q.query}</td><td className={td + " ll-mono"}>{fmt(q.clicks)}</td>
+                <td className={td + " ll-mono"}>{fmt(q.impressions)}</td>{b.showCtr && <td className={td + " ll-mono"}>{(q.ctr * 100).toFixed(1)}%</td>}<td className={td}><RankChip pos={Math.round(q.position)} /></td></tr>
+            ))}</tbody>
+          </table>
+          {qr.rows.length === 0
+            ? hint(narrowed ? `No query matches these filters in ${rangeLabel}.` : `Search Console reports no queries for ${rangeLabel}.`)
+            : <div className="truncate pt-1.5 text-[10.5px] text-gray-400">
+                {part.length < qr.rows.length ? `Queries ${from + 1}–${from + part.length} of ${fmt(qr.rows.length)}` : `${fmt(qr.rows.length)} ${qr.rows.length === 1 ? "query" : "queries"}`}
+                {qr.matched > qr.rows.length ? ` · ${fmt(qr.matched)} ${narrowed ? "match the filters" : "in total"}` : ""}
+                {narrowed && qr.all > qr.matched ? ` · ${fmt(qr.all)} before filters` : ""} · {rangeLabel}{isReal ? " · Search Console" : ""}
+              </div>}
+        </div>
+      );
+    }
     if (b.kind === "gbpTerms") return (
       <table className="w-full text-[12.5px]">
         <thead><tr className="border-b border-gray-100"><th className={th}>Search term</th><th className={th}>Impressions</th><th className={th}>vs previous</th></tr></thead>
@@ -1894,11 +1972,62 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
         ) : (
           <>
             <Labeled label="Rows to show">
-              <select value={b.limit || "all"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
-                {[3, 5, 10, 15, 20, 30].map((n) => <option key={n} value={n}>Top {n}</option>)}
-                <option value="all">All rows</option>
-              </select>
+              {b.kind === "gscQueries" ? (
+                <select value={b.limit || "all"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
+                  {/* a report saved with one of the old sizes keeps it */}
+                  {b.limit && b.limit !== "all" && +b.limit % 10 !== 0 && <option value={b.limit}>Top {b.limit}</option>}
+                  {[10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((n) => <option key={n} value={n}>Top {n}</option>)}
+                  <option value="all">All queries (up to {GSC_ALL_CAP.toLocaleString("en")})</option>
+                </select>
+              ) : (
+                <select value={b.limit || "all"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
+                  {[3, 5, 10, 15, 20, 30].map((n) => <option key={n} value={n}>Top {n}</option>)}
+                  <option value="all">All rows</option>
+                </select>
+              )}
             </Labeled>
+            {b.kind === "gscQueries" && (
+              <>
+                <Labeled label="Sort by">
+                  <select value={b.qSort || "clicks"} onChange={(e) => patch(b.id, { qSort: e.target.value })} className={inputCls + " bg-white"}>
+                    <option value="clicks">Most clicks</option>
+                    <option value="impressions">Most impressions</option>
+                    <option value="ctr">Highest CTR</option>
+                    <option value="position">Best position</option>
+                  </select>
+                </Labeled>
+                <Labeled label="Clicks">
+                  <select value={b.qClicks || "any"} onChange={(e) => patch(b.id, { qClicks: e.target.value })} className={inputCls + " bg-white"}>
+                    <option value="any">All queries</option>
+                    <option value="1">Only queries with clicks</option>
+                    <option value="5">5 clicks or more</option>
+                    <option value="10">10 clicks or more</option>
+                    <option value="0">Only queries with no clicks</option>
+                  </select>
+                </Labeled>
+                <Labeled label="Position">
+                  <select value={b.qPos || "any"} onChange={(e) => patch(b.id, { qPos: e.target.value })} className={inputCls + " bg-white"}>
+                    <option value="any">Any position</option>
+                    <option value="3">Top 3</option>
+                    <option value="10">Top 10 (page one)</option>
+                    <option value="20">Top 20</option>
+                    <option value="11-20">11 to 20 (page two)</option>
+                    <option value="21+">Below 20</option>
+                  </select>
+                </Labeled>
+                <Labeled label="Columns">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button type="button" onClick={() => patch(b.id, { showCtr: !b.showCtr })}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${b.showCtr ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-500 hover:bg-gray-50"}`}>CTR</button>
+                  </div>
+                </Labeled>
+                <div className="sm:col-span-3">
+                  <Labeled label="Leave out queries containing (optional, comma separated)">
+                    <input value={b.qHide || ""} onChange={(e) => patch(b.id, { qHide: e.target.value })} className={inputCls} placeholder="e.g. the brand name, jobs, login" />
+                  </Labeled>
+                </div>
+              </>
+            )}
             {cmpSelect(b)}
           </>
         )}
