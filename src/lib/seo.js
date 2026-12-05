@@ -96,6 +96,10 @@ export function genPageQueries(projectId, url, trackedKeywords = [], brandName =
   const level = top >= 90 ? "high" : top >= 35 ? "medium" : "low";
   return { queries, level, top };
 }
+/* one row's opportunity score — the same weighting the generator and
+   oppFromRows use, for callers that score rows one at a time */
+export const oppScore = (impressions, position) => Math.round(((impressions || 0) * strikeFactor(+position || 100)) / 10);
+export const oppLevel = (score) => (score >= 90 ? "high" : score >= 35 ? "medium" : "low");
 /* ---- REAL Search Console rows → the same opportunity shape genPageQueries
    produces, so badges/panels work identically on live data ---- */
 export function oppFromRows(rows = []) {

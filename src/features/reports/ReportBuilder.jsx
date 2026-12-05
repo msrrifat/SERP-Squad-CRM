@@ -18,7 +18,7 @@ import { ACCENTS, askInput, BrandMark, DarkToggle, Delta, FONT_CSS, inputCls, La
 import { LABELS, MONTH_DATES } from "../../lib/months.jsx";
 import { hashStr, mulberry32 } from "../../lib/rng.js";
 import { TASK_COLORS, recordState, taskState } from "../pm/board.jsx";
-import { OPP_STYLE, genPageQueries } from "../../lib/seo.js";
+import { OPP_STYLE, genPageQueries, oppScore, oppLevel } from "../../lib/seo.js";
 import { ReportGridMap, gridCenterOf, gridMetrics, setMapsKey, siteSnapshots } from "../performance/geogrid.jsx";
 import { useLiveSiteData } from "../performance/googlelive.jsx";
 import { AD_PLATFORMS, PfBadge, campaignDaily, sumMetrics } from "../ads/dashboard.jsx";
@@ -513,6 +513,54 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
     return b;
   });
   const [openId, setOpenId] = useState(null);
+  /* ---- KEYWORD OPPORTUNITIES from real Search Console -------------------
+     This table used to run the demo generator on every project, so a real
+     client report listed made-up queries with made-up impressions. A real
+     project now reads the (page, query) pairs Search Console reports for the
+     report's own dates, and only when the report holds this table — the pull
+     is every pair on the site, too heavy to make for reports that never show
+     it. Only pairs in positions 4 to 25 are kept. */
+  const wantsOpps = blocks.some((b) => b.type === "table" && b.kind === "opportunities");
+  const pairsKey = isReal && gscReady && wantsOpps ? [g.connectionId, g.gscSite, range.start, range.end].join("|") : "";
+  const [gscPairs, setGscPairs] = useState(null);   // { key, rows } | { key, error }
+  useEffect(() => {
+    if (!pairsKey) return;
+    let alive = true;
+    /* levels are judged on a 28-day rate, the window the Optimization Studio
+       uses — otherwise a one-week report calls everything Low and a yearly
+       one calls everything High */
+    const per28 = 28 / lenDays;
+    fetch("/api/google/gsc/query", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(180000),
+      body: JSON.stringify({ connectionId: g.connectionId, siteUrl: g.gscSite, startDate: isoD(startD), endDate: isoD(endD), byPage: true }),
+    }).then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!alive) return;
+        if (!ok || !d?.live) { setGscPairs({ key: pairsKey, error: d?.detail || d?.error || "Search Console request failed" }); return; }
+        const rows = (d.rows || [])
+          .filter((r) => r.position > 3 && r.position <= 25)
+          .map((r) => ({ url: r.page, query: r.query, position: r.position, impressions: r.impressions || 0, clicks: r.clicks || 0,
+            score: oppScore((r.impressions || 0) * per28, r.position) }))
+          .sort((x, y) => (y.score - x.score) || (y.impressions - x.impressions));
+        setGscPairs({ key: pairsKey, rows });
+      })
+      .catch((e) => { if (alive) setGscPairs({ key: pairsKey, error: String(e?.message || e) }); });
+    return () => { alive = false; };
+  }, [pairsKey]); // eslint-disable-line
+  const pairsBusy = !!pairsKey && gscPairs?.key !== pairsKey;
+  const oppBase = useMemo(() => {
+    if (isReal) return pairsKey && gscPairs?.key === pairsKey ? gscPairs.rows || [] : [];
+    /* demo projects keep the generated sample */
+    const kws = [...new Set((project.tracking || []).map((t) => t.keyword))];
+    const pgs = project.opt?.website?.pages?.length
+      ? project.opt.website.pages.map((pg) => pg.origUrl || pg.url)
+      : (data.topPages || []).map((tp) => tp.page);
+    return pgs.flatMap((url) => genPageQueries(project.id, url, kws, project.name).queries
+      .filter((q) => q.position > 3 && q.position <= 25).map((q) => ({ url, ...q })))
+      .sort((x, y) => y.score - x.score);
+  }, [isReal, pairsKey, gscPairs, project, data]); // eslint-disable-line
+  const OPP_ALL_CAP = 1000;
+  const oppRowsFor = (b) => ({ rows: oppBase.slice(0, b.limit && b.limit !== "all" ? +b.limit : OPP_ALL_CAP), matched: oppBase.length });
   const [geoModal, setGeoModal] = useState(null); // { projectIds } — picking geo-grid report + keywords
   const [pickedProjIds, setPickedProjIds] = useState(() => new Set(clientProjects.map((cp) => cp.project.id)));
   const projOf = (id) => clientProjects.find((cp) => cp.project.id === id) || clientProjects.find((cp) => cp.project.id === project.id) || { project, data, tracking };
@@ -734,6 +782,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
          uses, so they are known before anything is drawn */
       if (b.kind === "rank") return rankRowsFor(tracking, b).rows.length;
       if (b.kind === "gscQueries") return gscRowsFor(b).rows.length;
+      if (b.kind === "opportunities") return oppRowsFor(b).rows.length;
       return 0;   // the remaining kinds are short by construction
     }
     if (b.type === "rankReport") {
@@ -773,7 +822,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
   const [probeTick, setProbeTick] = useState(0);
   const probeBlocks = useMemo(
     () => blocks.filter((b) => SPLITTABLE[b.type] !== undefined && totalRowsOf(b) > probeFloorOf(b)),
-    [blocks, gscQueryBase]); // eslint-disable-line
+    [blocks, gscQueryBase, oppBase]); // eslint-disable-line
   useLayoutEffect(() => {
     const root = probeRef.current;
     if (!root) return;
@@ -957,7 +1006,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       }
     });
     return out;
-  }, [blocks, measureTick, frameTick, probeTick, gscQueryBase]); // eslint-disable-line
+  }, [blocks, measureTick, frameTick, probeTick, gscQueryBase, oppBase]); // eslint-disable-line
 
   /* the brand bar every page carries */
   const PageHeader = () => (
@@ -1175,26 +1224,37 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       </table>
     );
     if (b.kind === "opportunities") {
-      const kws = [...new Set(project.tracking.map((t) => t.keyword))];
-      const pages = project.opt?.website?.pages?.length
-        ? project.opt.website.pages.map((pg) => pg.origUrl || pg.url)
-        : (ga4?.topPages || data.topPages).map((tp) => tp.page);
-      const opps = pages.flatMap((url) => {
-        const { queries } = genPageQueries(project.id, url, kws, project.name);
-        return queries.filter((q) => q.position > 3 && q.position <= 25).map((q) => ({ url, ...q }));
-      }).sort((x, y) => y.score - x.score);
+      const hint = (t) => <div className="px-3 py-3 text-[12px] text-gray-400">{t}</div>;
+      if (isReal && !gscReady) return hint("Search Console is not connected for this project — connect Google in Performance Studio → Website Performance to list keyword opportunities.");
+      if (isReal && pairsBusy) return hint(`Loading Search Console pages and queries for ${rangeLabel}…`);
+      if (isReal && gscPairs?.error) return hint(`Search Console: ${gscPairs.error}`);
+      const or = oppRowsFor(b);
+      const part = sliceRows(b, or.rows);
+      const from = b._rowTo != null ? b._rowFrom : 0;
+      /* a real row carries the full address; the site's own name adds nothing */
+      const pathOf = (u) => { try { const x = new URL(u); return (x.pathname + x.search) || "/"; } catch { return u; } };
       return (
-        <table className="w-full text-[12.5px]">
-          <thead><tr className="border-b border-gray-100"><th className={th}>Keyword</th><th className={th}>Page</th><th className={th}>Position</th><th className={th}>Impressions</th><th className={th}>Clicks</th><th className={th}>Opportunity</th></tr></thead>
-          <tbody>{cap(opps).map((o, i) => {
-            const lvl = o.score >= 90 ? "high" : o.score >= 35 ? "medium" : "low";
-            return (
-              <tr key={i}><td className={td + " font-medium"}>{o.query}</td><td className={td + " ll-mono text-[11px] text-gray-500"}>{o.url}</td>
-                <td className={td}><RankChip pos={Math.round(o.position)} /></td><td className={td + " ll-mono"}>{fmt(o.impressions)}</td><td className={td + " ll-mono"}>{o.clicks}</td>
-                <td className={td}><span className="rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase" style={{ background: OPP_STYLE[lvl].bg, color: OPP_STYLE[lvl].fg }}>{OPP_STYLE[lvl].label}</span></td></tr>
-            );
-          })}</tbody>
-        </table>
+        <div>
+          <table className="w-full text-[12.5px]" style={{ tableLayout: "fixed" }}>
+            <colgroup><col /><col style={{ width: "27%" }} />{[72, 96, 60, 96].map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
+            <thead><tr className="border-b border-gray-100"><th className={th}>Keyword</th><th className={th}>Page</th><th className={th}>Position</th><th className={th}>Impressions</th><th className={th}>Clicks</th><th className={th}>Opportunity</th></tr></thead>
+            <tbody>{part.map((o, i) => {
+              const lvl = oppLevel(o.score);
+              return (
+                <tr key={from + i} data-rbrow><td className={td + " break-words font-medium"}>{o.query}</td><td className={td + " ll-mono break-all text-[11px] text-gray-500"}>{pathOf(o.url)}</td>
+                  <td className={td}><RankChip pos={Math.round(o.position)} /></td><td className={td + " ll-mono"}>{fmt(o.impressions)}</td><td className={td + " ll-mono"}>{fmt(o.clicks)}</td>
+                  <td className={td}><span className="rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase" style={{ background: OPP_STYLE[lvl].bg, color: OPP_STYLE[lvl].fg }}>{OPP_STYLE[lvl].label}</span></td></tr>
+              );
+            })}</tbody>
+          </table>
+          {or.rows.length === 0
+            ? hint(isReal ? `Search Console reports no query in positions 4 to 25 for ${rangeLabel}.` : "No keyword sits in positions 4 to 25.")
+            : <div className="truncate pt-1.5 text-[10.5px] text-gray-400">
+                {part.length < or.rows.length ? `Rows ${from + 1}–${from + part.length} of ${fmt(or.rows.length)}` : `${fmt(or.rows.length)} ${or.rows.length === 1 ? "row" : "rows"}`}
+                {or.matched > or.rows.length ? ` · ${fmt(or.matched)} in positions 4 to 25` : " · positions 4 to 25"}
+                {isReal ? ` · ${rangeLabel} · Search Console` : ""}
+              </div>}
+        </div>
       );
     }
     if (b.kind === "citations") {
@@ -1972,12 +2032,12 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
         ) : (
           <>
             <Labeled label="Rows to show">
-              {b.kind === "gscQueries" ? (
+              {b.kind === "gscQueries" || b.kind === "opportunities" ? (
                 <select value={b.limit || "all"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
                   {/* a report saved with one of the old sizes keeps it */}
                   {b.limit && b.limit !== "all" && +b.limit % 10 !== 0 && <option value={b.limit}>Top {b.limit}</option>}
                   {[10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((n) => <option key={n} value={n}>Top {n}</option>)}
-                  <option value="all">All queries (up to {GSC_ALL_CAP.toLocaleString("en")})</option>
+                  <option value="all">{b.kind === "gscQueries" ? "All queries" : "All rows"} (up to {GSC_ALL_CAP.toLocaleString("en")})</option>
                 </select>
               ) : (
                 <select value={b.limit || "all"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
