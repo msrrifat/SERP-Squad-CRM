@@ -78,7 +78,8 @@ const authHeader = (c) => "Basic " + Buffer.from(`${c.login}:${c.password}`).toS
    DataForSEO ever refuse the field, tasks go out without it for six hours
    rather than failing (the 2 Dec outage over a retired field cost a day). */
 let poisonFixOffUntil = 0;
-const poisonFix = (pathSeg, t) => (pathSeg === "google/organic" && t && t.resolve_poisoned_results === undefined && Date.now() > poisonFixOffUntil ? { ...t, resolve_poisoned_results: true } : t);
+/* not with a hand-built address or extra search parameters: DataForSEO refuses the field next to Google's own Web view (udm=14) */
+const poisonFix = (pathSeg, t) => (pathSeg === "google/organic" && t && t.resolve_poisoned_results === undefined && !t.url && !t.search_param && Date.now() > poisonFixOffUntil ? { ...t, resolve_poisoned_results: true } : t);
 const poisonFixRefused = (msg) => {
   const m = String(msg || "");
   if (!/resolve_poisoned_results/i.test(m) || Date.now() <= poisonFixOffUntil) return false;
@@ -89,16 +90,23 @@ const poisonFixRefused = (msg) => {
 /* how many organic rows of a result DataForSEO replaced with verified ones */
 const fromWebCount = (task) => (task?.result?.[0]?.items || []).filter((x) => x.type === "organic" && Array.isArray(x.checks) && x.checks.includes("from_web")).length;
 
-async function dfsLive(creds, pathSeg, task) { // pathSeg: "google/organic" | "bing/organic" | "google/maps"
+async function dfsLive(creds, pathSeg, task, again = false) { // pathSeg: "google/organic" | "bing/organic" | "google/maps"
+  /* every live Google organic look-up is verified too (competitor lists,
+     index checks, research): a poisoned page is wrong for all of them. The
+     second page read takes a few seconds more, so those get a longer limit. */
+  const sent = poisonFix(pathSeg, task);
   const res = await fetch(`${DFS_BASE}/serp/${pathSeg}/live/advanced`, {
     method: "POST",
     headers: { Authorization: authHeader(creds), "Content-Type": "application/json" },
-    body: JSON.stringify([task]),
-    signal: AbortSignal.timeout(35000), // a hung upstream connection must not stall a whole batch
+    body: JSON.stringify([sent]),
+    signal: AbortSignal.timeout(sent === task ? 35000 : 50000), // a hung upstream connection must not stall a whole batch
   });
-  if (!res.ok) throw new Error(`DataForSEO HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = await res.json();
-  const t = data.tasks?.[0];
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* not JSON */ }
+  const t = data?.tasks?.[0];
+  if (!again && sent !== task && poisonFixRefused(t?.status_message || (res.ok ? "" : text))) return dfsLive(creds, pathSeg, task, true);
+  if (!res.ok && !t) throw new Error(`DataForSEO HTTP ${res.status}: ${text.slice(0, 300)}`);
   if (!t || t.status_code !== 20000) throw new Error(`DataForSEO task ${t?.status_code}: ${t?.status_message}`);
   return normalizeSerpItems(t);
 }
