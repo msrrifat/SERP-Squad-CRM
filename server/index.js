@@ -5246,8 +5246,13 @@ function handleRankRunStatus(body, req) {
    task again is free. Team sessions only. */
 async function handleRankRunRaw(body, req) {
   const sess = sessionFromReq(req);
-  if (!sess || sess.kind !== "team") return [403, { error: "forbidden", detail: "Team sessions only." }];
+  if (!sess) return [401, { error: "unauthorized", detail: "Session required." }];
   const run = loadRun(String(body?.runId || ""));
+  /* a client sees this for its own projects only */
+  if (run && sess.kind !== "team") {
+    const mine = (readDocCached("core", null)?.clients || []).find((c) => c.id === sess.id);
+    if (!(mine?.projects || []).some((p) => p.id === run.projectId)) return [403, { error: "forbidden", detail: "Not one of this account's projects." }];
+  }
   const it = run?.items.find((x) => x.entryId === String(body?.entryId || ""));
   if (!it) return [404, { error: "unknown_item" }];
   if (!it.taskId) return [200, { live: true, keyword: it.keyword, status: it.status, error: it.error, note: "no task id on this keyword" }];
