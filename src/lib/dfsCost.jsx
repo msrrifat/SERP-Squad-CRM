@@ -30,11 +30,15 @@ import React from "react";
    to 100 results" (its own task_post doc; measured: live depth-100 = $0.002
    flat) — so a Maps scan at depth 50 and depth 100 cost the SAME, and pricing
    Maps per-10 like organic would overstate a depth-100 grid tenfold. */
+/* `verify`: since 6 Dec 2026 every Google organic request asks DataForSEO to
+   check the page against Google's Web view (resolve_poisoned_results), because
+   Google hands automated requests pages that list the wrong sites. That is one
+   more results page per task, whatever the depth. */
 export const DFS_RATES = {
-  organic:      { rate: 0.002,  extra: 0.0015,  page: 10,  label: "Google organic live-advanced" },
+  organic:      { rate: 0.002,  extra: 0.0015,  page: 10,  verify: 0.002,  label: "Google organic live-advanced" },
   bing:         { rate: 0.002,  extra: 0.0015,  page: 10,  label: "Bing organic live-advanced" },
   maps:         { rate: 0.002,  extra: 0.002,   page: 100, label: "Google Maps live-advanced" },
-  organicQueue: { rate: 0.0006, extra: 0.00045, page: 10,  label: "Google organic standard queue" },
+  organicQueue: { rate: 0.0006, extra: 0.00045, page: 10,  verify: 0.0006, label: "Google organic standard queue" },
   bingQueue:    { rate: 0.0006, extra: 0.00045, page: 10,  label: "Bing organic standard queue" },
   mapsQueue:    { rate: 0.0006, extra: 0.0006,  page: 100, label: "Google Maps standard queue" },
 };
@@ -47,7 +51,7 @@ export const depthUnits = (depth, kind = "organic") => {
 /* what ONE task at this depth costs */
 export const taskCost = (kind = "organic", depth) => {
   const r = DFS_RATES[kind] || DFS_RATES.organic;
-  return r.rate + (depthUnits(depth ?? r.page, kind) - 1) * (r.extra ?? r.rate);
+  return r.rate + (depthUnits(depth ?? r.page, kind) - 1) * (r.extra ?? r.rate) + (r.verify || 0);
 };
 export const dfsCost = (requests, kind = "organic", depth) => requests * taskCost(kind, depth);
 export const fmtDfsCost = (v) => (v > 0 && v < 0.01 ? "$" + v.toFixed(4) : "$" + v.toFixed(2));
@@ -59,7 +63,7 @@ export function DfsCostChip({ requests, kind = "organic", depth, className = "" 
   const units = depthUnits(depth ?? r.page, kind);
   return (
     <span className={"ll-mono inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-700 " + className}
-      title={`Estimated DataForSEO cost: ${requests.toLocaleString()} request${requests === 1 ? "" : "s"} × $${taskCost(kind, depth).toFixed(5)} (${r.label}${units > 1 ? `, top ${units * (r.page || 10)} results: $${r.rate} for the first ${r.page || 10} + ${units - 1} × $${r.extra ?? r.rate}` : ""}). A keyword DataForSEO has run recently cannot be re-queued and is re-checked live, which costs more.`}>
+      title={`Estimated DataForSEO cost: ${requests.toLocaleString()} request${requests === 1 ? "" : "s"} × $${taskCost(kind, depth).toFixed(5)} (${r.label}${units > 1 ? `, top ${units * (r.page || 10)} results: $${r.rate} for the first ${r.page || 10} + ${units - 1} × $${r.extra ?? r.rate}` : ""}${r.verify ? `, plus $${r.verify} for checking Google's results` : ""}). A keyword DataForSEO has run recently cannot be re-queued and is re-checked live, which costs more.`}>
       ⛁ {requests.toLocaleString()} req ≈ {fmtDfsCost(dfsCost(requests, kind, depth))}
     </span>
   );
