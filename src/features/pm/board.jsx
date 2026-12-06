@@ -174,7 +174,7 @@ export function RecordWindow({ record, people, perms, currentUser, accent, onPat
   const taskMinutes = record.checklists.reduce((n, c) => n + c.tasks.reduce((n2, t) => n2 + (Math.round(+t.estMinutes || 0) || 0), 0), 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3">
       <div className="flex h-[88vh] w-full max-w-5xl overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
 
         {/* ============ LEFT 70% — record + checklists + tasks ============ */}

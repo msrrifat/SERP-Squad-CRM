@@ -1304,7 +1304,7 @@ function ReportView({ report: rp, biz, accent, onBack, onRun, onEdit, onDeleteSn
 
       {/* all-keywords side panel */}
       {kwPanel && (
-        <div className="fixed inset-0 z-50 flex" onClick={() => setKwPanel(false)}>
+        <div className="fixed inset-0 z-50 flex">
           <div className="h-full w-[380px] max-w-[85vw] overflow-y-auto bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="mb-1 flex items-center justify-between">
               <div className="ll-display text-[16px] font-semibold">All keywords</div>

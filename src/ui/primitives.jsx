@@ -158,8 +158,7 @@ export function DialogHost({ accent = "#0E7C66" }) {
   const isInput = opts.kind === "input";
   const accept = () => close(isInput ? value : true);
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-gray-900/50 p-4"
-      onClick={() => close(isInput ? null : false)}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-gray-900/50 p-4">
       <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true"
         className="ll-fade w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl"
         onKeyDown={(e) => {
@@ -454,7 +453,7 @@ export function SectionHeader({ icon: Icon, title, sub, accent }) {
 
 export function Modal({ title, sub, onClose, children, wide = false }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4">
       <div className={`max-h-[92vh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl`} onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-start justify-between">
           <div>

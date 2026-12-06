@@ -1347,7 +1347,7 @@ export function LivePageEditor({ page, onPatch, accent, slugsEnabled, siteHost, 
   const editable = "group relative rounded-md outline-2 outline-offset-4 hover:outline-dashed cursor-pointer";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3">
       <div className="flex h-[92vh] w-full max-w-[1280px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         {/* browser chrome */}
         <div className="flex items-center gap-2 border-b border-gray-100 bg-gray-50 px-4 py-2.5">
@@ -1700,7 +1700,7 @@ export function PostEditor({ initial, siteHost, slugsEditable, accent, onSave, o
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3">
       <div className="flex h-[92vh] w-full max-w-[1360px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         {/* top bar */}
         <div className="flex items-center gap-2 border-b border-gray-100 px-4 py-2.5">

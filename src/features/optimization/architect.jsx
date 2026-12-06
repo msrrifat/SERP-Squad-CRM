@@ -626,7 +626,7 @@ function PageEditor({ node, project, brandVoice, brandProps = null, niche, accen
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3">
       <div className="flex h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-gray-100 px-5 py-3">
           <FileText size={15} style={{ color: accent }} />

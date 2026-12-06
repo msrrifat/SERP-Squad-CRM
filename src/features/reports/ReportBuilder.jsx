@@ -2854,7 +2854,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
           const projs = geoModal.projectIds.map((id) => clientProjects.find((cp) => cp.project.id === id)).filter(Boolean);
           const first = projs[0]?.project.geoGrid?.reports?.find((r) => r.snapshots?.length);
           return (
-            <div className="no-print fixed inset-0 z-[80] flex items-center justify-center bg-gray-900/40 p-4" onClick={() => setGeoModal(null)}>
+            <div className="no-print fixed inset-0 z-[80] flex items-center justify-center bg-gray-900/40 p-4">
               <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
                 <div className="ll-display mb-1 text-[15px] font-semibold">Add GBP geo-grid section</div>
                 <div className="mb-3 text-[11.5px] text-gray-400">Adds a map-ranking section per selected project. You choose the snapshot, comparison and keywords per section from its gear afterwards.</div>

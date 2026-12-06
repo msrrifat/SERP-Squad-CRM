@@ -1337,7 +1337,7 @@ function PostWriter({ post, opt, setOpt, accent, project, ai, brand, brandVoice,
 
   const c = post.content;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-3">
       <div className="flex h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-gray-100 px-5 py-3">
           <FileText size={15} style={{ color: accent }} />
