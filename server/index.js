@@ -5244,6 +5244,7 @@ function handleRankRunStatus(body, req) {
    what decides a ranking: the result pages it read and every organic row as
    it arrived (before this server rewrites redirect links). Reading a finished
    task again is free. Team sessions only. */
+const probeLog = [];
 async function handleRankRunRaw(body, req) {
   const sess = sessionFromReq(req);
   if (!sess) return [401, { error: "unauthorized", detail: "Session required." }];
@@ -5255,13 +5256,41 @@ async function handleRankRunRaw(body, req) {
   }
   const it = run?.items.find((x) => x.entryId === String(body?.entryId || ""));
   if (!it) return [404, { error: "unknown_item" }];
-  if (!it.taskId) return [200, { live: true, keyword: it.keyword, status: it.status, error: it.error, note: "no task id on this keyword" }];
   const creds = dfsForProject(run.projectId);
   if (!creds) return [503, { error: "not_configured" }];
   try {
-    const res = await fetch(`${DFS_BASE}/serp/${it.engine}/organic/task_get/advanced/${it.taskId}`, { headers: { Authorization: authHeader(creds) }, signal: AbortSignal.timeout(40000) });
-    const t = (await res.json().catch(() => null))?.tasks?.[0];
-    if (!res.ok || !t) return [502, { error: "provider_error", detail: `DataForSEO HTTP ${res.status}` }];
+    /* `probe` asks DataForSEO the same keyword again with one thing changed
+       (depth, no AI Overview loading, no search-engine domain), to find out
+       which setting a wrong answer depends on. It is a billed request, so it
+       only repeats a keyword of an existing run and is capped per hour. */
+    let t = null, probe = null;
+    if (body?.probe) {
+      const hourAgo = Date.now() - 3600e3;
+      while (probeLog.length && probeLog[0] < hourAgo) probeLog.shift();
+      if (probeLog.length >= 40) return [429, { error: "probe_limit", detail: "40 probes an hour." }];
+      if (!it.task) return [200, { live: true, keyword: it.keyword, note: "no stored request on this keyword" }];
+      const { tag, ...task } = it.task;
+      if ([10, 20, 30, 50, 100].includes(+body.depth)) task.depth = +body.depth;
+      if (body.noAi) delete task.load_async_ai_overview;
+      if (body.noSeDomain) delete task.se_domain;
+      if (body.priority === 2) task.priority = 2;
+      probe = { task, mode: body.probe === "post" ? "post" : "live" };
+      probeLog.push(Date.now());
+      if (probe.mode === "post") {
+        const [p] = await dfsPost(creds, it.engine + "/organic", [task]);
+        return [200, { live: true, keyword: it.keyword, probe, posted: p }];
+      }
+      delete task.priority;
+      const res = await fetch(`${DFS_BASE}/serp/${it.engine}/organic/live/advanced`, { method: "POST", headers: { Authorization: authHeader(creds), "Content-Type": "application/json" }, body: JSON.stringify([task]), signal: AbortSignal.timeout(150000) });
+      t = (await res.json().catch(() => null))?.tasks?.[0];
+      if (!res.ok || !t) return [502, { error: "provider_error", detail: `DataForSEO HTTP ${res.status}` }];
+    } else {
+      const taskId = /^[0-9a-f-]{20,60}$/i.test(String(body?.taskId || "")) ? String(body.taskId) : it.taskId;
+      if (!taskId) return [200, { live: true, keyword: it.keyword, status: it.status, error: it.error, note: "no task id on this keyword" }];
+      const res = await fetch(`${DFS_BASE}/serp/${it.engine}/organic/task_get/advanced/${taskId}`, { headers: { Authorization: authHeader(creds) }, signal: AbortSignal.timeout(40000) });
+      t = (await res.json().catch(() => null))?.tasks?.[0];
+      if (!res.ok || !t) return [502, { error: "provider_error", detail: `DataForSEO HTTP ${res.status}` }];
+    }
     const cut = (v, n) => (v == null ? null : String(v).slice(0, n));
     const results = (t.result || []).map((r) => ({
       check_url: cut(r.check_url, 300), datetime: r.datetime, se_results_count: r.se_results_count, pages_count: r.pages_count, items_count: r.items_count,
@@ -5272,7 +5301,7 @@ async function handleRankRunRaw(body, req) {
       })),
       pack: (r.items || []).filter((x) => x.type === "local_pack").map((x) => ({ title: cut(x.title, 60), domain: x.domain, url: cut(x.url, 120) })),
     }));
-    return [200, { live: true, keyword: it.keyword, domain: it.domain, device: it.device, location: it.location, stored: it.result, doneAt: it.doneAt, recovered: it.recovered || null,
+    return [200, { live: true, keyword: it.keyword, domain: it.domain, device: it.device, location: it.location, stored: it.result, doneAt: it.doneAt, recovered: it.recovered || null, probe,
       task: { id: t.id, status_code: t.status_code, status_message: t.status_message, cost: t.cost, time: t.time, data: t.data, result_count: t.result_count }, results,
       parsedNow: t.status_code === 20000 ? parseSerpRank(JSON.parse(JSON.stringify(t)), it.domain) : null }];
   } catch (e) { return [502, { error: "provider_error", detail: String(e?.message || e).slice(0, 200) }]; }
@@ -6361,7 +6390,7 @@ http.createServer(async (req, res) => {
         : req.url === "/api/rank/start" ? await handleRankStart(body)
         : req.url === "/api/rank/status" ? await handleRankStatus(body)
         : req.url === "/api/rank/run" ? handleRankRunStart(body, req)
-        : req.url === "/api/rank/run/status" ? (body?.raw ? await handleRankRunRaw(body, req) : handleRankRunStatus(body, req))
+        : req.url === "/api/rank/run/status" ? (body?.raw || body?.probe ? await handleRankRunRaw(body, req) : handleRankRunStatus(body, req))
         : req.url === "/api/rank/run/cancel" ? handleRankRunCancel(body, req)
         : req.url === "/api/mail/test" ? await handleMailTest(body)
         : req.url === "/api/form/register" ? handleFormRegister(body)
