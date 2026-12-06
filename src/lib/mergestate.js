@@ -112,8 +112,47 @@ const mergeGeoGrid = (a, b) => {
    Records that share an autoKey collapse into one here — on every merge
    path, so a conflict merge can never resurrect a duplicate — with their
    checklists joined by section and their auto-tasks joined by work key. */
+/* One automatic record can also hold the same section twice: two sessions
+   that each created the month's record gave its checklists different random
+   ids, and the union by id kept both sets. Such checklists are folded into
+   the first of each section. Tasks typed in by hand are all kept. An
+   automatic task that exists in both keeps the larger count — after the two
+   sets met, every piece of work was counted in both, so adding them up would
+   count it twice. */
+const sectionsTwice = (r) => {
+  const seen = new Set();
+  for (const c of r?.checklists || []) if (c?.sectionKey) { if (seen.has(c.sectionKey)) return true; seen.add(c.sectionKey); }
+  return false;
+};
+function foldSections(r) {
+  if (!r?.autoKey || !sectionsTwice(r)) return r;
+  const out = [];
+  for (const c of r.checklists || []) {
+    const i = c?.sectionKey ? out.findIndex((x) => x.sectionKey === c.sectionKey) : -1;
+    if (i < 0) { out.push(c); continue; }
+    const tasks = [...(out[i].tasks || [])];
+    for (const t of c.tasks || []) {
+      const j = t.workKey ? tasks.findIndex((x) => x.workKey === t.workKey) : tasks.findIndex((x) => x.id === t.id);
+      if (j < 0) { tasks.push(t); continue; }
+      if (!t.workKey) continue;                              // the same hand-typed task, already there
+      const x = tasks[j];
+      const bigger = (t.workCount || 1) > (x.workCount || 1) ? t : x;
+      tasks[j] = { ...bigger, id: x.id,
+        workDetails: [...new Set([...(x.workDetails || []), ...(t.workDetails || [])])].slice(-8),
+        assignees: [...new Set([...(x.assignees || []), ...(t.assignees || [])])],
+        completedAt: x.completedAt || t.completedAt || null, titleEdited: !!(x.titleEdited || t.titleEdited),
+        title: x.titleEdited ? x.title : t.titleEdited ? t.title : bigger.title, retitle: !(x.titleEdited || t.titleEdited) };
+    }
+    out[i] = { ...out[i], tasks };
+  }
+  return { ...r, checklists: out };
+}
+
 export function collapseAutoRecords(records) {
-  const list = records || [];
+  const input = records || [];
+  /* sections listed twice inside one record are folded first; the list keeps
+     its identity when there is nothing to do (callers rely on that) */
+  const list = input.some((r) => r?.autoKey && sectionsTwice(r)) ? input.map(foldSections) : input;
   const groups = new Map();
   for (const r of list) if (r && r.autoKey) groups.set(r.autoKey, [...(groups.get(r.autoKey) || []), r]);
   if (![...groups.values()].some((g) => g.length > 1)) return list;
@@ -151,7 +190,7 @@ export function collapseAutoRecords(records) {
     if (!r || !r.autoKey) { out.push(r); continue; }
     if (seen.has(r.autoKey)) continue;
     seen.add(r.autoKey);
-    out.push(groups.get(r.autoKey).reduce((acc, x) => (acc ? mergeTwo(acc, x) : x), null));
+    out.push(foldSections(groups.get(r.autoKey).reduce((acc, x) => (acc ? mergeTwo(acc, x) : x), null)));
   }
   return out;
 }

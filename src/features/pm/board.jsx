@@ -77,12 +77,26 @@ export function RecordWindow({ record, people, perms, currentUser, accent, onPat
   const [comment, setComment] = useState("");
 
   const act = (text) => ({ id: "pa" + Date.now() + Math.random().toString(36).slice(2, 5), ts: Date.now(), author: currentUser, text });
-  const patch = (p, actText) => onPatch({ ...p, updatedAt: Date.now(), activity: actText ? [act(actText), ...record.activity] : record.activity });
+  /* EVERY CHANGE IS MADE TO THE RECORD AS IT IS NOW, not as it was when this
+     window last drew. `p` may be a function of the current record; the
+     checklist writers below all use that form. Building the new checklists
+     from the `record` this render captured and posting them whole replaced
+     anything written in between — a task logged by the automatic work log, or
+     another session's tasks arriving through a merge while a confirmation was
+     open. */
+  const patch = (p, actText) => {
+    const entry = actText ? act(actText) : null;
+    onPatch((r) => ({
+      ...(typeof p === "function" ? p(r) : p), updatedAt: Date.now(),
+      activity: entry ? [entry, ...(r.activity || [])] : (r.activity || []),
+    }));
+  };
 
-  const setChecklists = (cls, actText) => patch({ checklists: cls }, actText);
+  const setChecklists = (fn, actText) => patch((r) => ({ checklists: fn(r.checklists || []) }), actText);
   const addChecklist = () => {
     const nm = newChecklist.trim(); if (!nm) return;
-    setChecklists([...record.checklists, { id: "cl" + Date.now(), name: nm, tasks: [] }], `added checklist "${nm}"`);
+    const cl = { id: "cl" + Date.now(), name: nm, tasks: [] };
+    setChecklists((cls) => [...cls, cl], `added checklist "${nm}"`);
     setNewChecklist("");
   };
   /* one task per title. Ids carry the index because a hundred tasks made in
@@ -91,9 +105,9 @@ export function RecordWindow({ record, people, perms, currentUser, accent, onPat
     const list = titles.map((t) => t.trim()).filter(Boolean);
     if (!list.length) return;
     const now = Date.now();
-    setChecklists(record.checklists.map((c) => c.id !== clId ? c : {
-      ...c, tasks: [...c.tasks, ...list.map((title, i) => ({ id: `t${now}_${i}`, title, createdAt: now, dueDate: null, completedAt: null, assignees: [] }))],
-    }), list.length === 1 ? `added task "${list[0]}"` : `added ${list.length} tasks`);
+    const added = list.map((title, i) => ({ id: `t${now}_${i}`, title, createdAt: now, dueDate: null, completedAt: null, assignees: [] }));
+    setChecklists((cls) => cls.map((c) => c.id !== clId ? c : { ...c, tasks: [...(c.tasks || []), ...added] }),
+      list.length === 1 ? `added task "${list[0]}"` : `added ${list.length} tasks`);
     setNewTask({ ...newTask, [clId]: "" });
   };
   const addTask = (clId) => addTasks(clId, [newTask[clId] || ""]);
@@ -122,18 +136,22 @@ export function RecordWindow({ record, people, perms, currentUser, accent, onPat
   const renameChecklist = async (cl) => {
     const nm = await askInput({ title: "Rename checklist", message: "Checklist name:", value: cl.name, confirmLabel: "Rename" });
     if (!nm?.trim() || nm.trim() === cl.name) return;
-    setChecklists(record.checklists.map((c) => (c.id === cl.id ? { ...c, name: nm.trim() } : c)), `renamed checklist "${cl.name}" → "${nm.trim()}"`);
+    setChecklists((cls) => cls.map((c) => (c.id === cl.id ? { ...c, name: nm.trim(), updatedAt: Date.now() } : c)), `renamed checklist "${cl.name}" → "${nm.trim()}"`);
   };
   const moveChecklist = (cl, dir) => {
     const i = record.checklists.findIndex((c) => c.id === cl.id), j = i + dir;
     if (i < 0 || j < 0 || j >= record.checklists.length) return;
-    const next = record.checklists.slice(); [next[i], next[j]] = [next[j], next[i]];
-    setChecklists(next, `moved checklist "${cl.name}"`);
+    setChecklists((cls) => {
+      const a = cls.findIndex((c) => c.id === cl.id), b = a + dir;
+      if (a < 0 || b < 0 || b >= cls.length) return cls;
+      const next = cls.slice(); [next[a], next[b]] = [next[b], next[a]];
+      return next;
+    }, `moved checklist "${cl.name}"`);
   };
   const delChecklist = async (cl) => {
     const n = cl.tasks.length;
     if (!await askDelete(`the checklist "${cl.name}"${n ? ` and its ${n} task${n === 1 ? "" : "s"}` : ""}`)) return;
-    setChecklists(record.checklists.filter((c) => c.id !== cl.id), `deleted checklist "${cl.name}"`);
+    setChecklists((cls) => cls.filter((c) => c.id !== cl.id), `deleted checklist "${cl.name}"`);
   };
   /* MARK ALL TASKS DONE — every open task in one checklist, in one save.
      Tasks already done keep their own completion time. A manager completes
@@ -151,19 +169,24 @@ export function RecordWindow({ record, people, perms, currentUser, accent, onPat
       confirmLabel: "Mark all done",
     })) return;
     const ids = new Set(open.map((t) => t.id)), now = Date.now();
-    setChecklists(record.checklists.map((c) => c.id !== cl.id ? c : { ...c, tasks: c.tasks.map((t) => (ids.has(t.id) ? { ...t, completedAt: now } : t)) }),
+    setChecklists((cls) => cls.map((c) => c.id !== cl.id ? c : { ...c, tasks: c.tasks.map((t) => (ids.has(t.id) && !t.completedAt ? { ...t, completedAt: now, updatedAt: now } : t)) }),
       open.length === 1 ? `completed task "${open[0].title}"` : `completed all ${open.length} open tasks in "${cl.name}"`);
   };
-  const mutTask = (clId, tId, fn, actText) =>
-    setChecklists(record.checklists.map((c) => c.id !== clId ? c : { ...c, tasks: c.tasks.map((t) => (t.id === tId ? fn(t) : t)) }), actText);
+  /* an edited task carries the time of the edit, so when two sessions have
+     both changed it the later change is the one kept */
+  const mutTask = (clId, tId, fn, actText) => {
+    const now = Date.now();
+    setChecklists((cls) => cls.map((c) => c.id !== clId ? c : { ...c, tasks: c.tasks.map((t) => (t.id === tId ? { ...fn(t), updatedAt: now } : t)) }), actText);
+  };
   const delTask = async (clId, tId, title) => {
     /* a task is typed-in work — never remove it on a single stray click */
     if (!await askDelete(`the task "${title || "this task"}"`)) return;
-    setChecklists(record.checklists.map((c) => c.id !== clId ? c : { ...c, tasks: c.tasks.filter((t) => t.id !== tId) }), `deleted task "${title}"`);
+    setChecklists((cls) => cls.map((c) => c.id !== clId ? c : { ...c, tasks: c.tasks.filter((t) => t.id !== tId) }), `deleted task "${title}"`);
   };
   const addComment = () => {
     const txt = comment.trim(); if (!txt) return;
-    patch({ comments: [{ id: "c" + Date.now(), ts: Date.now(), author: currentUser, text: txt }, ...record.comments] }, "commented");
+    const c = { id: "c" + Date.now(), ts: Date.now(), author: currentUser, text: txt };
+    patch((r) => ({ comments: [c, ...(r.comments || [])] }), "commented");
     setComment("");
   };
 
@@ -222,8 +245,8 @@ export function RecordWindow({ record, people, perms, currentUser, accent, onPat
                     <Ava key={a} name={maskName(a)} size={22} />
                   ))}
                   {perms.manage && <AssignPicker people={people} current={record.assignees}
-                    onAdd={(n) => patch({ assignees: [...record.assignees, n] }, `added assignee ${n}`)}
-                    onRemove={(n) => patch({ assignees: record.assignees.filter((x) => x !== n) }, `removed assignee ${n}`)} />}
+                    onAdd={(n) => patch((r) => ({ assignees: (r.assignees || []).includes(n) ? r.assignees : [...(r.assignees || []), n] }), `added assignee ${n}`)}
+                    onRemove={(n) => patch((r) => ({ assignees: (r.assignees || []).filter((x) => x !== n) }), `removed assignee ${n}`)} />}
                 </div>
               </div>
               <div>
@@ -882,7 +905,7 @@ export function ProjectManagementView({ project, people, perms, currentUser, acc
             setRecords((recs) => recs.map((r) => (r.id === openRecord.id ? { ...r, templateId: tpl.id } : r)));
             log?.("Saved record template", tpl.name);
           } : null}
-          onPatch={(patch) => setRecords((recs) => recs.map((r) => (r.id === openRecord.id ? { ...r, ...patch } : r)))}
+          onPatch={(patch) => setRecords((recs) => recs.map((r) => (r.id === openRecord.id ? { ...r, ...(typeof patch === "function" ? patch(r) : patch) } : r)))}
           onDelete={async () => { if (!await askDelete(`the record "${openRecord.name}"`)) return; setRecords((recs) => recs.filter((r) => r.id !== openRecord.id)); log?.("Deleted record", openRecord.name); }}
           onClose={() => setOpenId(null)} />
       )}

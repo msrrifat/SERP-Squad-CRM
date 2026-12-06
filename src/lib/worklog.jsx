@@ -131,15 +131,20 @@ export function ensureMonthlyWorkRecord(project, teamNames, now = Date.now()) {
   if (records.some((r) => r.autoKey === `optwork-${tag}`)) return collapsed ? { records } : null;
   const lists = project.lists || [];
   let list = lists.find((l) => /monthly tasks/i.test(l.name));
-  const nextLists = list ? lists : [...lists, (list = { id: wuid("l"), name: "Monthly Tasks" })];
+  /* a fixed id, so two sessions that both add the list add the same one */
+  const nextLists = list ? lists : [...lists, (list = { id: `l-monthly-${project.id}`, name: "Monthly Tasks" })];
+  /* one deterministic id per project and month: a second session that
+     creates the same record merges into this one instead of beside it. The
+     section checklists follow the same rule — with random ids, two sessions
+     that both started the month ended up with every section listed twice
+     inside the one record. */
+  const recordId = `r-optwork-${project.id}-${tag}`;
   const record = {
-    /* one deterministic id per project and month: a second session that
-       creates the same record merges into this one instead of beside it */
-    id: `r-optwork-${project.id}-${tag}`, autoKey: `optwork-${tag}`, auto: true, listId: list.id,
+    id: recordId, autoKey: `optwork-${tag}`, auto: true, listId: list.id,
     name: `Optimization Work — ${monthName(now)}`,
     createdAt: now, updatedAt: now, dueDate: monthEndIso(now), completedAt: null,
     assignees: [...new Set(teamNames)],
-    checklists: OPT_WORK_SECTIONS.map(([key, label]) => ({ id: wuid("cl"), sectionKey: key, name: label, tasks: [] })),
+    checklists: OPT_WORK_SECTIONS.map(([key, label]) => ({ id: `cl-${recordId}-${key}`, sectionKey: key, name: label, tasks: [] })),
     comments: [],
     activity: [{ id: wuid("pa"), ts: now, author: "Automation", text: "created this record — Optimization Studio work is logged here automatically" }],
   };
@@ -164,9 +169,12 @@ export function applyOptWork(project, { section, key, count = 1, detail = "", me
     /* older auto-records may predate a newly added sidebar section */
     let checklists = r.checklists.some((c) => c.sectionKey === section || c.name === sectionLabel)
       ? r.checklists
-      : [...r.checklists, { id: wuid("cl"), sectionKey: section, name: sectionLabel, tasks: [] }];
-    checklists = checklists.map((c) => {
-      if (!(c.sectionKey === section || c.name === sectionLabel)) return c;
+      : [...r.checklists, { id: `cl-${r.id}-${section}`, sectionKey: section, name: sectionLabel, tasks: [] }];
+    /* the work is counted once: in the first checklist of that section. Tasks
+       typed into the checklist by hand are left exactly as they are. */
+    const target = checklists.findIndex((c) => c.sectionKey === section || c.name === sectionLabel);
+    checklists = checklists.map((c, ci) => {
+      if (ci !== target) return c;
       const existing = c.tasks.find((t) => t.workKey === key);
       const tasks = existing
         ? c.tasks.map((t) => {
@@ -178,12 +186,14 @@ export function applyOptWork(project, { section, key, count = 1, detail = "", me
               /* a title the user has rewritten is theirs — the automation keeps
                  counting the work, but stops overwriting what they typed */
               title: t.titleEdited ? t.title : taskTitle(ev, workCount, workDetails),
-              completedAt: t.completedAt || now,
-              assignees: t.assignees.includes(member) ? t.assignees : [...t.assignees, member],
+              completedAt: t.completedAt || now, updatedAt: now,
+              assignees: (t.assignees || []).includes(member) ? t.assignees : [...(t.assignees || []), member],
             };
           })
         : [...c.tasks, {
-            id: wuid("t"), workKey: key, workCount: count, workDetails: detail ? [detail] : [],
+            /* one id per checklist and kind of work, so two sessions logging
+               the same work make one task, not two */
+            id: `t-${c.id}-${key}`, workKey: key, workCount: count, workDetails: detail ? [detail] : [],
             title: taskTitle(ev, count, detail ? [detail] : []),
             createdAt: now, dueDate: null, completedAt: now, assignees: [member],
           }];

@@ -22,6 +22,7 @@ import { useScanJobs } from "./lib/scanjobs.js";
 import { GbpView, NAV, NoDataPanel, OverviewView, RankTrackingView, WebsitePerformanceView } from "./features/performance/views.jsx";
 import { ROLE_AUTO_SECTIONS, ROLE_PRESETS, SEED_CLIENTS, SEED_COMPANY } from "./data/seed.js";
 import { mergeSummary, mergeWorkspace } from "./lib/mergestate.js";
+import { pmRemoved } from "./lib/pmguard.js";
 import { clearPending, readPending, stashPending } from "./lib/pendingstore.js";
 import { DOMAINS, PROJECT_KEYED, splitWorkspace, domainOfCompanyKey } from "./lib/domains.js";
 import { useAppOutdated } from "./lib/version.js";
@@ -59,8 +60,11 @@ async function gzipBody(payload) {
   }
   return { body: payload, extra: {} };
 }
-async function postState(token, state, baseRev, keep = []) {
-  const { body, extra } = await gzipBody(JSON.stringify({ state, baseRev, keep }));
+/* `removed`: the project-management items this browser saw on the server and
+   has since deleted. The server keeps every stored task a save leaves out
+   unless it is named here (src/lib/pmguard.js). */
+async function postState(token, state, baseRev, keep = [], removed = null) {
+  const { body, extra } = await gzipBody(JSON.stringify({ state, baseRev, keep, ...(removed ? { removed } : {}) }));
   return fetch("/api/state", { method: "POST",
     headers: { "Content-Type": "application/json", "X-SS-Token": token, ...extra }, body });
 }
@@ -400,6 +404,24 @@ export default function App() {
     } catch { serverDocs.current = {}; serverKeys.current = {}; }
     if (revs) serverRevs.current = revs;
   }, []);
+  /* what this tab deleted from Project management since it last matched the
+     server: ids that are in the copy the server gave it and not in the copy
+     it is about to send. Only projects whose data actually differs are
+     compared. A project with nothing to compare against names nothing, and
+     the server then keeps everything it holds. */
+  const pmRemovedFor = (barePm, ids) => {
+    const known = serverKeys.current.pm || {};
+    const out = {};
+    for (const k of ids || Object.keys(barePm || {})) {
+      if (!known[k] || !barePm?.[k]) continue;
+      try {
+        if (!ids && JSON.stringify(barePm[k]) === known[k]) continue;
+        const gone = pmRemoved(JSON.parse(known[k]), barePm[k]);
+        if (gone.length) out[k] = gone;
+      } catch { /* nothing named — nothing is removed */ }
+    }
+    return out;
+  };
   const loadSlices = useCallback(async () => {
     const values = {};
     if (!unloaded.current.size) return { ok: true, values };
@@ -533,13 +555,14 @@ export default function App() {
                project's tracking and geo-grid snapshots. Now the projects
                whose fingerprint moved go up, plus the ids of any that were
                removed, and the server merges them into the stored document. */
-            const send = {}, partial = {}, nextKeys = {};
+            const send = {}, partial = {}, nextKeys = {}, removed = { pm: {} };
             for (const d of changed) {
               const doc = docs[d] ?? {};
               const known = serverKeys.current[d];
               if (!PROJECT_KEYED.includes(d) || !known) { send[d] = doc; continue; }
               const mine = Object.fromEntries(Object.entries(bare[d] ?? {}).map(([k, v]) => [k, JSON.stringify(v)]));
               const changedKeys = Object.keys(mine).filter((k) => mine[k] !== known[k]);
+              if (d === "pm") removed.pm = pmRemovedFor(bare.pm, changedKeys);
               const del = Object.keys(known).filter((k) => !(k in mine));
               send[d] = Object.fromEntries(changedKeys.map((k) => [k, doc[k]]));
               partial[d] = { del };
@@ -548,6 +571,7 @@ export default function App() {
             const { body, extra } = await gzipBody(JSON.stringify({
               docs: send,
               partial,
+              removed,
               baseRevs: Object.fromEntries(changed.map((d) => [d, serverRevs.current[d] ?? 0])),
             }));
             const rd = await fetch("/api/state/domains", {
@@ -556,8 +580,24 @@ export default function App() {
             if (rd.ok) {
               const dj = await rd.json().catch(() => ({}));
               changed.forEach((d) => { serverDocs.current[d] = fp[d]; if (nextKeys[d]) serverKeys.current[d] = nextKeys[d]; });
-              if (dj.revs) serverRevs.current = dj.revs;
-              if (Number.isFinite(+dj.rev)) stateRev.current = +dj.rev;
+              /* ---- ONLY THE DOCUMENTS THIS SAVE WROTE ARE NOW CURRENT -----
+                 The answer lists the revision of EVERY document. Taking them
+                 all meant that after any save this tab believed it held the
+                 latest copy of tools it had not re-read: someone else adds
+                 tasks, this tab saves a page edit, and from then on its older
+                 copy of those tasks passed the revision check and replaced
+                 them. That is how manually added tasks were removed by the
+                 automatic work log. A document this save did not write keeps
+                 the revision this tab actually holds, so a later write to it
+                 is refused and merged instead. */
+              if (dj.revs) {
+                const held = serverRevs.current || {};
+                const othersMoved = DOMAINS.some((d) => !changed.includes(d) && +(dj.revs[d] ?? 0) !== +(held[d] ?? 0));
+                serverRevs.current = { ...held, ...Object.fromEntries(changed.map((d) => [d, dj.revs[d]])) };
+                /* the whole-workspace revision vouches for every document at
+                   once, so it only moves forward while nothing else has */
+                if (!othersMoved && Number.isFinite(+dj.rev)) stateRev.current = +dj.rev;
+              }
               setSaveWarn(null); setSaveState("saved"); if (pendingKey()) clearPending(pendingKey());
               return;
             }
@@ -574,12 +614,16 @@ export default function App() {
           ? KEEPABLE.filter((p) => unloaded.current.has(p)
               || (serverSlices.current[p] !== undefined && serverSlices.current[p] === mine[p]))
           : KEEPABLE.filter((p) => unloaded.current.has(p));
-        const send = { company: { ...company }, clients };
+        /* `full` — the live workspace the comparison above was made on — not
+           the copy this effect captured when it was scheduled */
+        const send = { company: { ...full.company }, clients: full.clients };
         for (const p of keep) {
           if (p === "clients") delete send.clients;
           else delete send.company[p.slice("company.".length)];
         }
-        const r = await postState(token, send, stateRev.current, keep);
+        const removedPm = keep.includes("clients") ? null
+          : { pm: pmRemovedFor(stripChatDocs(splitWorkspace(full)).pm) };
+        const r = await postState(token, send, stateRev.current, keep, removedPm);
         if (r.status === 409) {
           const why = await r.json().catch(() => ({}));
           /* the server could not re-use a slice we left out (nothing stored
@@ -597,7 +641,7 @@ export default function App() {
               return;
             }
             const whole = { company: { ...companyRef.current, ...got.values }, clients: clientsRef.current };
-            const rf = await postState(token, whole, stateRev.current);
+            const rf = await postState(token, whole, stateRev.current, [], { pm: pmRemovedFor(stripChatDocs(splitWorkspace(whole)).pm) });
             if (rf.ok) {
               const d = await rf.json().catch(() => ({}));
               if (Number.isFinite(+d.rev)) stateRev.current = +d.rev;
@@ -940,7 +984,7 @@ export default function App() {
       records: pr.records.map((r) => r.id !== action.recordId ? r : {
         ...r, updatedAt: Date.now(),
         activity: [aiAct(actText), ...(r.activity || [])],
-        checklists: r.checklists.map((cl) => cl.id !== action.checklistId ? cl : { ...cl, tasks: cl.tasks.map((t) => (t.id === action.taskId ? tf(t) : t)) }),
+        checklists: r.checklists.map((cl) => cl.id !== action.checklistId ? cl : { ...cl, tasks: cl.tasks.map((t) => (t.id === action.taskId ? { ...tf(t), updatedAt: Date.now() } : t)) }),
       }),
     });
 

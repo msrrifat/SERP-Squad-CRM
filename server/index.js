@@ -33,6 +33,7 @@ import { GOTO_CONVERTER_URL, isGoogleRedirect, normalizeSerpItems, parseGotoConv
 import { DOMAINS, PROJECT_KEYED, splitWorkspace, joinWorkspace } from "../src/lib/domains.js";
 import { mergeWorkspace } from "../src/lib/mergestate.js";
 import { mergeChatDocs, mergeMsgList, mergeReadMap } from "../src/lib/chatmerge.js";
+import { keepPmDoc } from "../src/lib/pmguard.js";
 import { compactPerformanceEntry } from "../src/lib/geosnap.js";
 import { initAgentOps, agentOpsGet, agentOpsPost, agentOpsUpload } from "./agentops.js";
 
@@ -1344,6 +1345,20 @@ function handleStateDomains(req, body) {
      snapshots are compared in their compact form on both sides */
   const guardEntry = (d, v) => (d === "performance" ? compactPerformanceEntry(v) : v);
   const guardDoc = (d, doc) => (d === "performance" ? compactPerformanceDoc(doc) : doc);
+  /* ---- TYPED-IN WORK IS NEVER DROPPED (see src/lib/pmguard.js) -----------
+     A stored task, checklist, record, comment or meeting note that this write
+     leaves out stays, unless the browser names it as removed. This holds
+     whatever the revisions say, so a tab holding an older copy of a project
+     cannot erase what someone else added to it. */
+  let kept = null;
+  const guardPm = (stored, sent) => {
+    const g = keepPmDoc(stored, sent, body.removed?.pm);
+    for (const [pid, n] of Object.entries(g.kept)) {
+      (kept ||= {})[pid] = n;
+      console.log(`[state] pm: kept ${n} item(s) in project ${pid} that a save from ${sess.id || "a session"} left out (it held an older copy)`);
+    }
+    return g.doc;
+  };
   const touch = {};
   for (const d of names) {
     if (partial[d] && PROJECT_KEYED.includes(d)) {
@@ -1353,7 +1368,7 @@ function handleStateDomains(req, body) {
         const why = stored[k] ? hollowed(d, { [k]: guardEntry(d, stored[k]) }, { [k]: guardEntry(d, sent[k]) }) : null;
         if (why) return [409, { error: "refused_overwrite", detail: `Refused: this save would hollow out stored data (${why}). Nothing was changed — reload the app.` }];
       }
-      const merged = { ...stored, ...sent };
+      const merged = { ...stored, ...(d === "pm" ? guardPm(stored, sent) : sent) };
       const del = Array.isArray(partial[d].del) ? partial[d].del : [];
       for (const k of del) delete merged[k];
       docs[d] = merged;
@@ -1362,6 +1377,7 @@ function handleStateDomains(req, body) {
     }
     const why = hollowed(d, guardDoc(d, readDocCached(d, {})), guardDoc(d, docs[d]));
     if (why) return [409, { error: "refused_overwrite", detail: `Refused: this save would hollow out stored data (${why}). Nothing was changed — reload the app.` }];
+    if (d === "pm") docs.pm = guardPm(readDocCached("pm", {}) || {}, docs.pm);
   }
   try {
     /* chat is multi-writer: fold in whatever the store already holds so a
@@ -1377,7 +1393,7 @@ function handleStateDomains(req, body) {
     took.write = Date.now() - t0;
     /* phase timings (ms since the request was parsed) — visible in the
        browser's network tab, so a slow save can be diagnosed without SSH */
-    return [200, { ok: true, written: names, revs: out.revs, rev: out.rev, at: Date.now(), took }];
+    return [200, { ok: true, written: names, revs: out.revs, rev: out.rev, at: Date.now(), took, ...(kept ? { kept } : {}) }];
   } catch (e) { return [500, { error: "write_failed", detail: String(e?.message || e).slice(0, 120) }]; }
 }
 
@@ -1534,8 +1550,22 @@ function handleStateSave(req, body) {
      granular saves afterwards instead of failing one first */
   try {
     const stored = loadDomains();
-    const toSave = stored ? joinWorkspace(mergeChatDocs(splitWorkspace(body.state), stored)) : body.state;
-    const rev = saveState(toSave); return [200, { ok: true, bytes: raw.length, at: Date.now(), rev, revs: loadRevs() }]; }
+    let sentDocs = stored ? splitWorkspace(body.state) : null;
+    /* the same rule as a per-tool save: stored tasks, checklists, records,
+       comments and meeting notes this write leaves out are kept unless the
+       browser names them as removed (src/lib/pmguard.js). A forced write is a
+       restore and is taken as given. */
+    let kept = null;
+    if (stored && !body.force) {
+      const g = keepPmDoc(stored.pm, sentDocs.pm, body.removed?.pm);
+      for (const [pid, n] of Object.entries(g.kept)) {
+        (kept ||= {})[pid] = n;
+        console.log(`[state] pm: kept ${n} item(s) in project ${pid} that a full save from ${sess.id || "a session"} left out (it held an older copy)`);
+      }
+      if (kept) sentDocs = { ...sentDocs, pm: g.doc };
+    }
+    const toSave = stored ? joinWorkspace(mergeChatDocs(sentDocs, stored)) : body.state;
+    const rev = saveState(toSave); return [200, { ok: true, bytes: raw.length, at: Date.now(), rev, revs: loadRevs(), ...(kept ? { kept } : {}) }]; }
   catch (e) { return [500, { error: "write_failed", detail: String(e?.message || e).slice(0, 120) }]; }
 }
 
@@ -1694,7 +1724,7 @@ function handleClientStateSave(req, body) {
                 const it = inTs.get(t.id);
                 if (!it || !(t.assignees || []).includes(contact)) return t;
                 const val = it.completedAt ? (+it.completedAt || Date.now()) : null;
-                return val === (t.completedAt ?? null) ? t : { ...t, completedAt: val };
+                return val === (t.completedAt ?? null) ? t : { ...t, completedAt: val, updatedAt: Date.now() };
               }) };
             }) };
           }
