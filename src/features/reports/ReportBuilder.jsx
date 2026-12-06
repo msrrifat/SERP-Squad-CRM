@@ -757,13 +757,49 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
      copy fits on one line on the page (or the reverse), and every row's
      height is mis-predicted by a text line. Fixed widths make the measuring
      copy and every printed part wrap identically. */
-  const rankColsOf = (b, showCity) => {
-    const cols = [["keyword", 30], ...(showCity ? [["city", 21]] : []), ["start", 9], ["current", 9],
-      ...(b.showMap !== false ? [["map", 8]] : []), ...(b.showAi !== false ? [["ai", 9]] : []), ["d30", 7], ["life", 8], ["url", 16]];
+  /* GSC top queries: [key, block flag, heading, on unless switched off?] */
+  const GSC_COLS = [["clicks", "showClicks", "Clicks", true], ["impressions", "showImpr", "Impressions", true], ["ctr", "showCtr", "CTR", false], ["position", "showPos", "Position", true]];
+  const gscColsOn = (b) => Object.fromEntries(GSC_COLS.map(([k, flag, , dflt]) => [k, dflt ? b[flag] !== false : !!b[flag]]));
+  /* every column after Keyword can be switched off: [key, block flag, heading, width] */
+  const RANK_COLS = [["city", "showCity", "City", 21], ["start", "showStart", "Start", 9], ["current", "showCur", "Current", 9],
+    ["map", "showMap", "Map pack", 8], ["ai", "showAi", "AI Overview", 9], ["d30", "show30", "30d", 7], ["life", "showLife", "Lifetime", 8], ["url", "showUrl", "Ranking URL", 16]];
+  const rankOn = (b, rr) => Object.fromEntries(RANK_COLS.map(([k, flag]) => [k, k === "city" ? !!rr.showCity : b[flag] !== false]));
+  const rankColsOf = (on) => {
+    const cols = [["keyword", 30], ...RANK_COLS.filter(([k]) => on[k]).map(([k, , , w]) => [k, w])];
     const sum = cols.reduce((a, c) => a + c[1], 0);
     return cols.map(([k, w]) => [k, (w / sum * 100).toFixed(2) + "%"]);
   };
-  const RankCols = ({ b, city }) => <colgroup>{rankColsOf(b, city).map(([k, w]) => <col key={k} style={{ width: w }} />)}</colgroup>;
+  /* the ranking table itself, shared by the data table and the rank section */
+  const rankTableEl = (b, rr, rows, o) => {
+    const on = rankOn(b, rr);
+    const { th, td } = o;
+    const none = <span className="text-gray-300">—</span>;
+    return (
+      <table className={"w-full " + o.size} style={{ tableLayout: "fixed" }}>
+        <colgroup>{rankColsOf(on).map(([k, w]) => <col key={k} style={{ width: w }} />)}</colgroup>
+        <thead><tr className="border-b border-gray-100">
+          <th className={th}>Keyword</th>
+          {RANK_COLS.filter(([k]) => on[k]).map(([k, , label]) => <th key={k} className={th}>{k === "url" ? o.urlHead : label}</th>)}
+        </tr></thead>
+        <tbody>{rows.map((t) => (
+          <tr key={t.id} data-rbrow>
+            <td className={td + " font-medium"}>{t.keyword}</td>
+            {on.city && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
+            {on.start && <td className={td}><RankChip pos={t.stats.start} muted /></td>}
+            {on.current && <td className={td}><RankChip pos={t.stats.cur} /></td>}
+            {on.map && <td className={td}>{t.mapPos != null ? <span className="ll-mono rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700">#{t.mapPos}</span> : none}</td>}
+            {on.ai && <td className={td}>{t.aiPos != null ? <span className="ll-mono rounded-md bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">#{t.aiPos}</span> : none}</td>}
+            {on.d30 && <td className={td}><PosChange value={changeOver(t, 30)} /></td>}
+            {on.life && <td className={td}><PosChange value={t.stats.life} /></td>}
+            {on.url && <td className={td + " truncate " + o.urlCls} title={t.url || ""}>
+              {t.url
+                ? <a href={t.url} target="_blank" rel="noopener noreferrer" className="ll-mono hover:underline" style={{ color: o.color }}>{urlSlug(t.url)}</a>
+                : none}</td>}
+          </tr>
+        ))}</tbody>
+      </table>
+    );
+  };
   /* everything a geo-grid section draws, resolved once — shared by the
      renderer and the paginator, which divides the section by keyword card */
   const geoPartsOf = (b) => {
@@ -1183,21 +1219,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       const note = rankFootnote(rr);
       return (
       <div>
-        <table className="w-full text-[12.5px]" style={{ tableLayout: "fixed" }}>
-          <RankCols b={b} city={rr.showCity} />
-          <thead><tr className="border-b border-gray-100"><th className={th}>Keyword</th>{rr.showCity && <th className={th}>City</th>}<th className={th}>Start</th><th className={th}>Current</th>{b.showMap !== false && <th className={th}>Map pack</th>}{b.showAi !== false && <th className={th}>AI Overview</th>}<th className={th}>30d</th><th className={th}>Lifetime</th><th className={th}>Ranking URL</th></tr></thead>
-          <tbody>{sliceRows(b, rr.rows).map((t) => (
-            <tr key={t.id} data-rbrow><td className={td + " font-medium"}>{t.keyword}</td>{rr.showCity && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
-              <td className={td}><RankChip pos={t.stats.start} muted /></td><td className={td}><RankChip pos={t.stats.cur} /></td>
-              {b.showMap !== false && <td className={td}>{t.mapPos != null ? <span className="ll-mono rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700">#{t.mapPos}</span> : <span className="text-gray-300">—</span>}</td>}
-              {b.showAi !== false && <td className={td}>{t.aiPos != null ? <span className="ll-mono rounded-md bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">#{t.aiPos}</span> : <span className="text-gray-300">—</span>}</td>}
-              <td className={td}><PosChange value={changeOver(t, 30)} /></td><td className={td}><PosChange value={t.stats.life} /></td>
-              <td className={td + " max-w-40 truncate text-[11.5px]"} title={t.url || ""}>
-                {t.url
-                  ? <a href={t.url} target="_blank" rel="noopener noreferrer" className="ll-mono hover:underline" style={{ color: b.color || accent }}>{urlSlug(t.url)}</a>
-                  : <span className="text-gray-300">—</span>}</td></tr>
-          ))}</tbody>
-        </table>
+        {rankTableEl(b, rr, sliceRows(b, rr.rows), { th, td, size: "text-[12.5px]", urlHead: "Ranking URL", urlCls: "max-w-40 text-[11.5px]", color: b.color || accent })}
         {rr.rows.length === 0 && <div className="px-3 py-3 text-[12px] text-gray-400">No tracked keyword {rr.locText ? `in ${rr.locText} ` : ""}currently ranks in the top {rr.top}.</div>}
         {note && <div className="pt-1.5 text-[10.5px] text-gray-400">{note}</div>}
       </div>
@@ -1213,15 +1235,16 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       const qr = gscRowsFor(b);
       const part = sliceRows(b, qr.rows);
       const from = b._rowTo != null ? b._rowFrom : 0;
+      const qc = gscColsOn(b);
       const narrowed = (b.qClicks && b.qClicks !== "any") || (b.qPos && b.qPos !== "any") || String(b.qHide || "").trim();
       return (
         <div>
           <table className="w-full text-[12.5px]" style={{ tableLayout: "fixed" }}>
-            <colgroup><col />{[72, 96, ...(b.showCtr ? [64] : []), 78].map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
-            <thead><tr className="border-b border-gray-100"><th className={th}>Query</th><th className={th}>Clicks</th><th className={th}>Impressions</th>{b.showCtr && <th className={th}>CTR</th>}<th className={th}>Position</th></tr></thead>
+            <colgroup><col />{[...(qc.clicks ? [72] : []), ...(qc.impressions ? [96] : []), ...(qc.ctr ? [64] : []), ...(qc.position ? [78] : [])].map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
+            <thead><tr className="border-b border-gray-100"><th className={th}>Query</th>{qc.clicks && <th className={th}>Clicks</th>}{qc.impressions && <th className={th}>Impressions</th>}{qc.ctr && <th className={th}>CTR</th>}{qc.position && <th className={th}>Position</th>}</tr></thead>
             <tbody>{part.map((q, i) => (
-              <tr key={from + i} data-rbrow><td className={td + " break-words font-medium"}>{q.query}</td><td className={td + " ll-mono"}>{fmt(q.clicks)}</td>
-                <td className={td + " ll-mono"}>{fmt(q.impressions)}</td>{b.showCtr && <td className={td + " ll-mono"}>{(q.ctr * 100).toFixed(1)}%</td>}<td className={td}><RankChip pos={Math.round(q.position)} /></td></tr>
+              <tr key={from + i} data-rbrow><td className={td + " break-words font-medium"}>{q.query}</td>{qc.clicks && <td className={td + " ll-mono"}>{fmt(q.clicks)}</td>}
+                {qc.impressions && <td className={td + " ll-mono"}>{fmt(q.impressions)}</td>}{qc.ctr && <td className={td + " ll-mono"}>{(q.ctr * 100).toFixed(1)}%</td>}{qc.position && <td className={td}><RankChip pos={Math.round(q.position)} /></td>}</tr>
             ))}</tbody>
           </table>
           {qr.rows.length === 0
@@ -1590,25 +1613,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
           </div>
         )}
         {showKeywords && (
-        <table className="w-full text-[12px]" style={{ tableLayout: "fixed" }}>
-          <RankCols b={b} city={rr.showCity} />
-          <thead><tr className="border-b border-gray-100">
-            <th className={th}>Keyword</th>{rr.showCity && <th className={th}>City</th>}<th className={th}>Start</th>
-            <th className={th}>Current</th>{b.showMap !== false && <th className={th}>Map pack</th>}{b.showAi !== false && <th className={th}>AI Overview</th>}
-            <th className={th}>30d</th><th className={th}>Lifetime</th><th className={th}>URL</th>
-          </tr></thead>
-          <tbody>{rows.map((t) => (
-            <tr key={t.id} data-rbrow><td className={td + " font-medium"}>{t.keyword}</td>{rr.showCity && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
-              <td className={td}><RankChip pos={t.stats.start} muted /></td><td className={td}><RankChip pos={t.stats.cur} /></td>
-              {b.showMap !== false && <td className={td}>{t.mapPos != null ? <span className="ll-mono rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700">#{t.mapPos}</span> : <span className="text-gray-300">—</span>}</td>}
-              {b.showAi !== false && <td className={td}>{t.aiPos != null ? <span className="ll-mono rounded-md bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">#{t.aiPos}</span> : <span className="text-gray-300">—</span>}</td>}
-              <td className={td}><PosChange value={changeOver(t, 30)} /></td><td className={td}><PosChange value={t.stats.life} /></td>
-              <td className={td + " max-w-32 truncate"} title={t.url || ""}>
-                {t.url
-                  ? <a href={t.url} target="_blank" rel="noopener noreferrer" className="ll-mono hover:underline" style={{ color: color }}>{urlSlug(t.url)}</a>
-                  : <span className="text-gray-300">—</span>}</td></tr>
-          ))}</tbody>
-        </table>
+          rankTableEl(b, rr, rows, { th, td, size: "text-[12px]", urlHead: "URL", urlCls: "max-w-32", color })
         )}
         {showKeywords && rows.length === 0 && !b._part && (
           <div className="rounded-lg bg-gray-50 px-3 py-2 text-[12px] text-gray-400">No tracked keyword{rr.locText ? ` in ${rr.locText}` : ""} currently ranks in the top {rr.top}.</div>
@@ -1894,16 +1899,17 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       </div>
     );
   };
-  /* the City column is on by itself whenever the table covers more than one location */
+  /* which columns the ranking table prints (Keyword always). The City column
+     is on by itself whenever the table covers more than one location */
   const rankColsPick = (b, tr) => {
     const rr = rankRowsFor(tr, b);
     /* a City choice that matches the automatic one is not kept, so the column
        goes on following the number of locations */
     const flip = (k, on) => patch(b.id, { [k]: k === "showCity" && !on === rr.multi ? null : !on });
     return (
-    <Labeled label="Columns">
+    <Labeled label="Columns (click to show or hide)">
       <div className="flex flex-wrap gap-1.5">
-        {[["showCity", "City", rr.showCity], ["showMap", "Map pack", b.showMap !== false], ["showAi", "AI Overview", b.showAi !== false]].map(([k, label, on]) => (
+        {RANK_COLS.map(([c, k, label]) => [k, label, rankOn(b, rr)[c]]).map(([k, label, on]) => (
           <button key={k} type="button" aria-pressed={!!on} onClick={() => flip(k, on)}
             className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-500 hover:bg-gray-50"}`}>{label}</button>
         ))}
@@ -2084,7 +2090,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
                 <option value="all">All keywords</option>
               </select>
             </Labeled>
-            {rankColsPick(b, tracking)}
+            <div className="sm:col-span-3">{rankColsPick(b, tracking)}</div>
             {rankCityPick(b, tracking)}
           </>
         ) : (
@@ -2133,12 +2139,19 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
                     <option value="21+">Below 20</option>
                   </select>
                 </Labeled>
-                <Labeled label="Columns">
-                  <div className="flex flex-wrap gap-1.5">
-                    <button type="button" onClick={() => patch(b.id, { showCtr: !b.showCtr })}
-                      className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${b.showCtr ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-500 hover:bg-gray-50"}`}>CTR</button>
-                  </div>
-                </Labeled>
+                <div className="sm:col-span-3">
+                  <Labeled label="Columns (click to show or hide)">
+                    <div className="flex flex-wrap gap-1.5">
+                      {GSC_COLS.map(([c, k, label]) => {
+                        const on = gscColsOn(b)[c];
+                        return (
+                          <button key={k} type="button" aria-pressed={on} onClick={() => patch(b.id, { [k]: !on })}
+                            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-500 hover:bg-gray-50"}`}>{label}</button>
+                        );
+                      })}
+                    </div>
+                  </Labeled>
+                </div>
                 <div className="sm:col-span-3">
                   <Labeled label="Leave out queries containing (optional, comma separated)">
                     <input value={b.qHide || ""} onChange={(e) => patch(b.id, { qHide: e.target.value })} className={inputCls} placeholder="e.g. the brand name, jobs, login" />
