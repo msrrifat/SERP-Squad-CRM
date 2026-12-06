@@ -5240,6 +5240,38 @@ function handleRankRunStatus(body, req) {
     : listRuns().filter((r) => r.projectId === projectId && (runActive(r) || (r.finishedAt && Date.now() - r.finishedAt < 24 * 3600e3)));
   return [200, { live: true, now: Date.now(), worker: { ...workerState, busy: runTickBusy, uptimeSec: Math.round(process.uptime()) }, runs: runs.sort((a, b) => b.createdAt - a.createdAt).map((r) => runSummary(r, since)) }];
 }
+/* What DataForSEO actually answered for one keyword of a run, cut down to
+   what decides a ranking: the result pages it read and every organic row as
+   it arrived (before this server rewrites redirect links). Reading a finished
+   task again is free. Team sessions only. */
+async function handleRankRunRaw(body, req) {
+  const sess = sessionFromReq(req);
+  if (!sess || sess.kind !== "team") return [403, { error: "forbidden", detail: "Team sessions only." }];
+  const run = loadRun(String(body?.runId || ""));
+  const it = run?.items.find((x) => x.entryId === String(body?.entryId || ""));
+  if (!it) return [404, { error: "unknown_item" }];
+  if (!it.taskId) return [200, { live: true, keyword: it.keyword, status: it.status, error: it.error, note: "no task id on this keyword" }];
+  const creds = dfsForProject(run.projectId);
+  if (!creds) return [503, { error: "not_configured" }];
+  try {
+    const res = await fetch(`${DFS_BASE}/serp/${it.engine}/organic/task_get/advanced/${it.taskId}`, { headers: { Authorization: authHeader(creds) }, signal: AbortSignal.timeout(40000) });
+    const t = (await res.json().catch(() => null))?.tasks?.[0];
+    if (!res.ok || !t) return [502, { error: "provider_error", detail: `DataForSEO HTTP ${res.status}` }];
+    const cut = (v, n) => (v == null ? null : String(v).slice(0, n));
+    const results = (t.result || []).map((r) => ({
+      check_url: cut(r.check_url, 300), datetime: r.datetime, se_results_count: r.se_results_count, pages_count: r.pages_count, items_count: r.items_count,
+      item_types: r.item_types,
+      types: (r.items || []).reduce((m, x) => { m[x.type] = (m[x.type] || 0) + 1; return m; }, {}),
+      organic: (r.items || []).filter((x) => x.type === "organic").slice(0, +body?.rows || 40).map((x) => ({
+        rg: x.rank_group, ra: x.rank_absolute, page: x.page, domain: x.domain, url: cut(x.url, 160), breadcrumb: cut(x.breadcrumb, 120), website_name: cut(x.website_name, 60), title: cut(x.title, 70),
+      })),
+      pack: (r.items || []).filter((x) => x.type === "local_pack").map((x) => ({ title: cut(x.title, 60), domain: x.domain, url: cut(x.url, 120) })),
+    }));
+    return [200, { live: true, keyword: it.keyword, domain: it.domain, device: it.device, location: it.location, stored: it.result, doneAt: it.doneAt, recovered: it.recovered || null,
+      task: { id: t.id, status_code: t.status_code, status_message: t.status_message, cost: t.cost, time: t.time, data: t.data, result_count: t.result_count }, results,
+      parsedNow: t.status_code === 20000 ? parseSerpRank(JSON.parse(JSON.stringify(t)), it.domain) : null }];
+  } catch (e) { return [502, { error: "provider_error", detail: String(e?.message || e).slice(0, 200) }]; }
+}
 function handleRankRunCancel(body, req) {
   const sess = sessionFromReq(req);
   if (!sess || sess.kind !== "team") return [403, { error: "forbidden" }];
@@ -6324,7 +6356,7 @@ http.createServer(async (req, res) => {
         : req.url === "/api/rank/start" ? await handleRankStart(body)
         : req.url === "/api/rank/status" ? await handleRankStatus(body)
         : req.url === "/api/rank/run" ? handleRankRunStart(body, req)
-        : req.url === "/api/rank/run/status" ? handleRankRunStatus(body, req)
+        : req.url === "/api/rank/run/status" ? (body?.raw ? await handleRankRunRaw(body, req) : handleRankRunStatus(body, req))
         : req.url === "/api/rank/run/cancel" ? handleRankRunCancel(body, req)
         : req.url === "/api/mail/test" ? await handleMailTest(body)
         : req.url === "/api/form/register" ? handleFormRegister(body)
