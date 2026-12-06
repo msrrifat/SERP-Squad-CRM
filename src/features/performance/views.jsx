@@ -625,7 +625,7 @@ export function AddKeywordModal({ project, dfsConnected, onClose, onAdd, accent,
   const kwCount = keywords.split(/\n|,/).filter((k) => k.trim()).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4">
       <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <div>
@@ -974,7 +974,8 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
     const j = getJob(jobKey); if (j) j.runId = runId;
     let since = 0, ok = 0, failed = [], last = null, misses = 0;
     for (let poll = 0; ; poll++) {
-      await new Promise((r) => setTimeout(r, poll === 0 ? 4000 : 8000));
+      /* Stop scan cuts this wait short (job.wake), so the tracker shows the stop at once */
+      await new Promise((r) => { const t = setTimeout(r, poll === 0 ? 4000 : 8000); const jw = getJob(jobKey); if (jw) jw.wake = () => { clearTimeout(t); r(); }; });
       let st;
       try {
         const sr = await fetch("/api/rank/run/status", { method: "POST", headers: hdrs(), signal: AbortSignal.timeout(30000), body: JSON.stringify({ projectId: project.id, runId, since }) });
@@ -1000,9 +1001,11 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
       setProgress({ done: st.done, total: st.total || total, note });
       if (st.status === "done" || st.status === "cancelled") { failed = st.errors || []; ok = st.done; break; }
     }
-    if (!ok) throw new Error(failed.length ? `All ${failed.length} scan${failed.length > 1 ? "s" : ""} failed — ${String(failed[0].error || "").slice(0, 140)}` : "No positions came back from the scan.");
+    const wasStopped = last?.status === "cancelled";
+    if (!ok && !wasStopped) throw new Error(failed.length ? `All ${failed.length} scan${failed.length > 1 ? "s" : ""} failed — ${String(failed[0].error || "").slice(0, 140)}` : "No positions came back from the scan.");
     const depthUsed = last?.depth || 100;
     return { ok, failed: failed.length, firstError: failed[0] ? `${failed[0].keyword ? failed[0].keyword + ": " : ""}${String(failed[0].error || "").slice(0, 120)}` : null, live: true, server: true,
+      stopped: wasStopped, unchecked: wasStopped ? (last?.stopped || 0) : 0,
       billed: last?.billedTasks || 0, liveBilled: last?.liveTasks || 0,
       spend: dfsCost(last?.billedTasks || 0, "organicQueue", depthUsed) + dfsCost(last?.liveTasks || 0, "organic", depthUsed) };
   };
@@ -1055,6 +1058,20 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
     return () => { gone = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
+  /* Stop scan: the server ends the run at once; say so here, and say why if it could not */
+  const [stopping, setStopping] = useState(false);
+  const [stopErr, setStopErr] = useState(null);
+  useEffect(() => { if (!rerunning) setStopping(false); }, [rerunning]);
+  const stopScan = async () => {
+    const j = getJob(jobKey);
+    if (!j?.runId || stopping) return;
+    setStopping(true); setStopErr(null);
+    try {
+      const res = await fetch("/api/rank/run/cancel", { method: "POST", headers: hdrs(), signal: AbortSignal.timeout(30000), body: JSON.stringify({ runId: j.runId }) });
+      if (!res.ok) throw new Error(res.status === 403 ? "Only a signed-in team member can stop a scan." : `the server answered HTTP ${res.status}`);
+      j.wake?.();
+    } catch (e) { setStopping(false); setStopErr("The scan could not be stopped: " + String(e?.message || e).slice(0, 140)); }
+  };
   const doRerun = () => runScan([...selected].map((id) => tracking.find((t) => t.id === id)).filter(Boolean));
 
   /* real projects can hold entries that were never scanned (cur == null) —
@@ -1270,15 +1287,26 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
           {job?.status === "running" && job.progress?.note && (
           <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11.5px] text-sky-900">
             <RefreshCw size={12} className="animate-spin shrink-0" />
-            <span className="min-w-0 flex-1">{job.progress.done || 0}/{job.progress.total} done · {job.progress.note} · keeps running if you close this tab</span>
-            {!readOnly && job.runId && <button onClick={async () => { try { await fetch("/api/rank/run/cancel", { method: "POST", headers: hdrs(), body: JSON.stringify({ runId: job.runId }) }); } catch { /* best effort */ } }} className="rounded-md border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100">Stop scan</button>}
+            <span className="min-w-0 flex-1">{job.progress.done || 0}/{job.progress.total} done · {stopping ? "stopping the scan…" : <>{job.progress.note} · keeps running if you close this tab</>}</span>
+            {!readOnly && job.runId && <button onClick={stopScan} disabled={stopping} className="rounded-md border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60">{stopping ? "Stopping…" : "Stop scan"}</button>}
+          </div>
+        )}
+        {stopErr && (
+          <div className="mt-2 flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-[11.5px] font-medium text-red-800">
+            <span>{stopErr}</span>
+            <button onClick={() => setStopErr(null)} className="text-red-400 hover:text-red-600"><X size={13} /></button>
           </div>
         )}
         {rerunResult && (
-            <div className={`ll-fade flex items-center justify-between px-5 py-2.5 text-[12.5px] ${rerunResult.error ? "bg-red-50" : rerunResult.failed ? "bg-amber-50" : "bg-emerald-50"}`}>
-              <span className="flex items-center gap-1.5 font-medium" style={{ color: rerunResult.error ? "#991B1B" : rerunResult.failed ? "#92400E" : "#166534" }}>
+            <div className={`ll-fade flex items-center justify-between px-5 py-2.5 text-[12.5px] ${rerunResult.error ? "bg-red-50" : rerunResult.failed || rerunResult.stopped ? "bg-amber-50" : "bg-emerald-50"}`}>
+              <span className="flex items-center gap-1.5 font-medium" style={{ color: rerunResult.error ? "#991B1B" : rerunResult.failed || rerunResult.stopped ? "#92400E" : "#166534" }}>
                 {rerunResult.error
                   ? <><X size={14} /> Rerun failed: {rerunResult.error}</>
+                  : rerunResult.stopped
+                  ? <><X size={14} /> Scan stopped. {rerunResult.ok > 0 ? `${rerunResult.ok} keyword${rerunResult.ok > 1 ? "s were" : " was"} checked before it stopped` : "No keyword had been checked yet"}{rerunResult.unchecked > 0 ? `; ${rerunResult.unchecked} ${rerunResult.unchecked > 1 ? "were" : "was"} left as ${rerunResult.unchecked > 1 ? "they were" : "it was"}` : ""}.
+                      {rerunResult.failed > 0 ? ` ${rerunResult.failed} failed — ${rerunResult.firstError}` : ""}
+                      {rerunResult.spend > 0 && <span className="ll-mono ml-1 opacity-70">
+                        DataForSEO charged {fmtDfsCost(rerunResult.spend)} for the {rerunResult.billed + rerunResult.liveBilled} request{rerunResult.billed + rerunResult.liveBilled === 1 ? "" : "s"} already sent.</span>}</>
                   : <><RefreshCw size={13} /> Re-checked {rerunResult.ok} keyword{rerunResult.ok > 1 ? "s" : ""} {rerunResult.live ? (rerunResult.server ? "via DataForSEO (ran on the server)" : "via DataForSEO (live)") : "(demo — start the API server + add DataForSEO credentials for live checks)"}.
                       {rerunResult.failed > 0 ? ` ${rerunResult.failed} failed — ${rerunResult.firstError}` : " Positions updated."}
                       {/* the actual bill, next to the result — no more finding out on the invoice */}

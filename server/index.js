@@ -4943,8 +4943,22 @@ async function handleRankStatus(body) {
 const RUN_DIR = new URL("./data/rank-runs/", import.meta.url);
 const runPath = (id) => new URL(`${String(id).replace(/[^a-z0-9-]/gi, "")}.json`, RUN_DIR);
 const loadRun = (id) => { try { return JSON.parse(readFileSync(runPath(id), "utf8")); } catch { return null; } };
+/* "Stop scan": the run ends at once. Keywords not answered yet are left as
+   they were ("stopped", not "failed"); answers that had already come back
+   stay. A request already sent to DataForSEO cannot be recalled and is still
+   charged, but its answer is no longer collected.
+   The worker tick works on its own copy of a run for as long as a tick takes,
+   and used to write that copy back over the stop a moment later. So the stop
+   is remembered here and put on every copy that is saved after it. */
+const stopRequested = new Map();          // run id -> who asked
+function stopRun(run, by = null) {
+  for (const it of run.items) if (it.status === "pending" || it.status === "posted") { it.status = "stopped"; it.error = null; it.nextAt = 0; }
+  run.status = "cancelled"; run.cancelRequested = true; run.reason = null; run.resumeAt = null;
+  run.finishedAt ||= Date.now(); run.stoppedAt ||= Date.now(); run.stoppedBy ??= by;
+}
 const saveRun = (run) => {
   mkdirSync(RUN_DIR, { recursive: true });
+  if (stopRequested.has(run.id)) stopRun(run, stopRequested.get(run.id));
   run.updatedAt = Date.now();
   const tmp = new URL(`${run.id}.tmp`, RUN_DIR);
   writeFileSync(tmp, JSON.stringify(run));
@@ -5055,7 +5069,10 @@ async function tickRankRuns() {
   try {
     /* oldest-touched first, so one busy run never starves the others */
     const runs = listRuns().filter(runActive).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
-    for (const run of runs) {
+    for (const listed of runs) {
+      /* the list was read when the tick began, and a tick can last minutes: take the run as it is now */
+      const run = loadRun(listed.id);
+      if (!run || !runActive(run) || stopRequested.has(run.id)) continue;
       workerState.lastRun = run.id;
       try { await processRun(run); } catch (e) { workerState.lastError = `${run.id}: ${String(e?.message || e).slice(0, 160)}`; console.log("[rank-run]", run.id, String(e?.message || e).slice(0, 160)); }
       if (Date.now() - t0 > 10 * 60e3) break;              // let the next tick take the rest
@@ -5072,17 +5089,20 @@ async function processRun(run) {
   }
   run.status = "running"; run.reason = null; run.resumeAt = null; run.startedAt ||= now;
   const pause = (why, ms) => { run.status = "paused"; run.reason = why; run.resumeAt = Date.now() + ms; };
+  const stopped = () => stopRequested.has(run.id);
 
   /* 1. POST what is due, per engine, 100 per request */
   for (const engine of ["google", "bing"]) {
     const due = run.items.filter((x) => x.status === "pending" && x.engine === engine && x.nextAt <= now && x.attempts < RUN_MAX_ATTEMPTS).slice(0, 100);
     if (!due.length) continue;
+    if (stopped()) break;
     for (const it of due) {
       const k = `${it.city?.city}|${it.city?.region}|${it.city?.country}`;
       if (!(k in run.locs)) { try { run.locs[k] = await resolveLocation(creds, it.city || {}); } catch { run.locs[k] = null; } }
       it.task = buildRankTask(it, engine, it.locFallback ? null : run.locs[k], run.depth, run.projectId);
       it.location = run.locs[k]?.name || null; it.locationCode = run.locs[k]?.code || null; it.precision = run.locs[k]?.precision || "unverified";
     }
+    if (stopped()) break;                       // stopped while the locations were looked up: nothing is sent
     let posted;
     try { posted = await dfsPost(creds, engine + "/organic", due.map((x) => x.task)); }
     catch (err) {
@@ -5106,7 +5126,7 @@ async function processRun(run) {
   }
 
   /* 2. COLLECT finished tasks */
-  const posted = run.items.filter((x) => x.status === "posted");
+  const posted = stopped() ? [] : run.items.filter((x) => x.status === "posted");
   const liveNeeded = [];
   const land = (it, task) => {
     const { position, absPos, url, gotoUrl, mapPos, packShown, aiPos, aiShown, aiRefs } = parseSerpRank(task, it.domain);
@@ -5131,6 +5151,7 @@ async function processRun(run) {
     }
     const SWEEP_MS = 5 * 60e3;
     await pool(posted.filter((it) => ready.has(it.taskId) || Date.now() - (it.lastCheckAt || 0) > SWEEP_MS || it.reused), async (it) => {
+      if (stopped()) return;
       it.lastCheckAt = Date.now();
       let got;
       try { got = await dfsTaskGet(creds, it.engine + "/organic", it.taskId, { strict: true }); } catch (e) { it.error = String(e?.message || e).slice(0, 120); return; }
@@ -5169,6 +5190,7 @@ async function processRun(run) {
   if (authProblem) { pause(authProblem + " — check Company Settings → API settings; the scan resumes by itself.", 15 * 60e3); saveRun(run); return; }
   if (liveNeeded.length) {
     await pool(liveNeeded, async (it) => {
+      if (stopped()) return;                    // a live request is billed: none after a stop
       it.recovered = "live";
       try { const t = await dfsLiveSlow(creds, it.engine + "/organic", it.task); run.liveTasks++; land(it, t); }
       catch (e2) {
@@ -5194,7 +5216,7 @@ async function processRun(run) {
   /* 5. bookkeeping */
   for (const it of run.items) if (it.status === "pending" && it.attempts >= RUN_MAX_ATTEMPTS) it.status = "failed";
   if (Date.now() - run.createdAt > RUN_MAX_AGE) for (const it of run.items) if (it.status === "pending" || it.status === "posted") { it.status = "failed"; it.error = it.error || "gave up after 48 hours"; }
-  if (!run.items.some((x) => x.status === "pending" || x.status === "posted")) { run.status = "done"; run.finishedAt = Date.now(); }
+  if (!stopped() && !run.items.some((x) => x.status === "pending" || x.status === "posted")) { run.status = "done"; run.finishedAt = Date.now(); }
   saveRun(run);
 }
 /* "Rerun every N days": real projects' recurring keywords that are overdue
@@ -5210,7 +5232,11 @@ async function tickRankSchedule() {
     const now = Date.now();
     const recentFail = new Map();            // entryId → last failed time (6 h cool-down)
     /* a keyword that failed only because DataForSEO refused a field this server no longer sends is not cooling down: it never ran */
-    for (const r of listRuns()) if (!runActive(r) && r.finishedAt && now - r.finishedAt < 6 * 3600e3) for (const it of r.items) if (it.status === "failed" && !REFUSED_FIELD.test(it.error || "") && !/HTTP 500: \{"version"/.test(it.error || "")) recentFail.set(it.entryId, r.finishedAt);
+    /* a keyword somebody stopped is not started again by the schedule for a day (a person can still rerun it) */
+    for (const r of listRuns()) if (!runActive(r) && r.finishedAt) for (const it of r.items) {
+      if (it.status === "stopped" && now - r.finishedAt < 24 * 3600e3) recentFail.set(it.entryId, r.finishedAt);
+      else if (it.status === "failed" && now - r.finishedAt < 6 * 3600e3 && !REFUSED_FIELD.test(it.error || "") && !/HTTP 500: \{"version"/.test(it.error || "")) recentFail.set(it.entryId, r.finishedAt);
+    }
     for (const c of core.clients || []) for (const p of c.projects || []) {
       if (p.demoMode !== false || p.archived) continue;
       const tracking = perf[p.id]?.tracking || [];
@@ -5242,6 +5268,11 @@ function releaseRefusedRuns() {
   if (n) console.log(`[rank-run] ${n} keyword(s) held back by a field DataForSEO refused are due again`);
 }
 try { releaseRefusedRuns(); } catch (e) { console.log("[rank-run] release:", String(e?.message || e).slice(0, 120)); }
+/* A run somebody pressed Stop on before Stop ended runs (it only dropped the
+   keywords not yet sent, and the rest kept going) is ended now. */
+try {
+  for (const run of listRuns().filter((r) => runActive(r) && r.cancelRequested)) { stopRequested.set(run.id, run.stoppedBy || null); saveRun(run); console.log(`[rank-run] ${run.id} had been stopped earlier and was still going: ended`); }
+} catch (e) { console.log("[rank-run] stop-earlier:", String(e?.message || e).slice(0, 120)); }
 setInterval(() => tickRankRuns().catch(() => {}), 15000);
 setInterval(() => tickRankSchedule().catch(() => {}), 10 * 60e3);
 setTimeout(() => { tickRankRuns().catch(() => {}); tickRankSchedule().catch(() => {}); }, 5000);
@@ -5253,7 +5284,7 @@ function runSummary(run, since = 0) {
     createdAt: run.createdAt, startedAt: run.startedAt, finishedAt: run.finishedAt, resumeAt: run.resumeAt || null, updatedAt: run.updatedAt || null,
     oldestPostedAt: run.items.filter((x) => x.status === "posted").reduce((m, x) => Math.min(m, x.postedAt || Infinity), Infinity),
     lastError: run.items.map((x) => x.error).filter(Boolean).slice(-1)[0] || null,
-    total: run.items.length, done: by("done"), failed: by("failed"), pending: by("pending"), posted: by("posted"),
+    total: run.items.length, done: by("done"), failed: by("failed"), pending: by("pending"), posted: by("posted"), stopped: by("stopped"), stoppedAt: run.stoppedAt || null,
     billedTasks: run.billedTasks, liveTasks: run.liveTasks, depth: run.depth,
     updated: run.items.filter((x) => x.status === "done" && x.applied && x.doneAt > since).map((x) => {
       const { gotoUrl, urlResolved, ...r } = x.result || {};
@@ -5358,7 +5389,14 @@ function handleRankRunCancel(body, req) {
   if (!sess || sess.kind !== "team") return [403, { error: "forbidden" }];
   const run = loadRun(String(body?.runId || ""));
   if (!run) return [404, { error: "unknown_run" }];
-  if (runActive(run)) { for (const it of run.items) if (it.status === "pending") { it.status = "failed"; it.error = "cancelled"; } run.status = run.items.some((x) => x.status === "posted") ? "running" : "cancelled"; run.cancelRequested = true; run.finishedAt = run.status === "cancelled" ? Date.now() : null; saveRun(run); }
+  if (runActive(run)) {
+    /* answers that came back but were not written yet are written first, so nothing answered is lost */
+    const landed = run.items.filter((x) => x.status === "done" && !x.applied);
+    if (landed.length) { try { applyRunResults(run, landed); landed.forEach((x) => { x.applied = true; }); } catch { /* the worker writes them */ } }
+    stopRequested.set(run.id, sess.id || null);
+    saveRun(run);                                  // saveRun puts the stop on it
+    console.log(`[rank-run] ${run.id} stopped by ${sess.id || "a team member"}: ${run.items.filter((x) => x.status === "stopped").length} keyword(s) left unchecked`);
+  }
   return [200, { live: true, run: runSummary(run) }];
 }
 
