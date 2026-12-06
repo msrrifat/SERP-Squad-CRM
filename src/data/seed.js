@@ -91,7 +91,7 @@ export const ROLE_PRESETS = {
    Admins see everything and can create clients/projects & assign the team. */
 export const ROLE_AUTO_SECTIONS = {
   Admin: "all",
-  Manager: ["gbp", "web", "ranks", "geogrid", "adsperf", "records", "wiki", "chat"],   // Performance + PM (+ reports via createReports)
+  Manager: ["gbp", "web", "ranks", "gscranks", "geogrid", "adsperf", "records", "wiki", "chat"],   // Performance + PM (+ reports via createReports)
   "Content Developer": ["records", "wiki", "chat"],
   "Web Developer": ["records", "wiki", "chat"],
   "Paid Ads Manager": ["records", "wiki", "chat", "ads", "adsperf"],

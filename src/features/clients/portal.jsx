@@ -237,6 +237,7 @@ import { emptySiteData, genSiteData, hydrate } from "../../data/gen.js";
 
 /* heavy Performance views are code-split exactly like the team dashboard */
 const GeoGridViewLazy = React.lazy(() => import("../performance/geogrid.jsx").then((m) => ({ default: m.GeoGridView })));
+const GscRankViewLazy = React.lazy(() => import("../performance/gscranks.jsx").then((m) => ({ default: m.GscRankView })));
 const GoogleLiveDataLazy = React.lazy(() => import("../performance/googlelive.jsx").then((m) => ({ default: m.GoogleLiveData })));
 const viewLoader = <div className="p-10 text-center text-[12.5px] text-gray-400">Loading…</div>;
 
@@ -403,14 +404,17 @@ export function ClientPortal({ client, company, affiliate = null, dark, setDark,
   const ranksShown = lg.canViewRanks !== false;
   /* read-only map reports — the scans themselves stay agency-side */
   const geogridShown = lg.canViewGeogrid !== false;
+  /* positions from Search Console: shown once a property is connected (or on a demo project) */
+  const gscRanksShown = lg.canViewGscRanks !== false && (!!(project?.google?.connectionId && project?.google?.gscSite) || (!!project && project.demoMode !== false));
   const nav = NAV.filter((n) => {
     if (n.key === "settings") return false;
     if (n.key === "ranks") return ranksShown;
     if (n.key === "geogrid") return geogridShown;
+    if (n.key === "gscranks") return gscRanksShown;
     if (n.key === "adsperf") return !!lg.canViewAds && (project?.ads?.campaigns || []).some((c) => c.status !== "draft");
     if (n.key === "gbp") return gbpShown;
     if (n.key === "web") return webShown;
-    if (n.key === "overview") return gbpShown || webShown || ranksShown || geogridShown;
+    if (n.key === "overview") return gbpShown || webShown || ranksShown || gscRanksShown || geogridShown;
     return true;
   });
   const visibleSections = [
@@ -706,6 +710,11 @@ export function ClientPortal({ client, company, affiliate = null, dark, setDark,
                 : <OverviewView project={project} data={liveData} tracking={tracking} cmp={cmp} accent={accent} clientView liveMode />)}
               {/* rank trackers pull their OWN real data — they render with or without `data` */}
               {activeView === "ranks" && ranksShown && <RankTrackingView project={project} tracking={tracking} dfsConnected accent={accent} onAdd={() => {}} onDelete={() => {}} readOnly clientView />}
+              {activeView === "gscranks" && gscRanksShown && (
+                <React.Suspense fallback={viewLoader}>
+                  <GscRankViewLazy key={project.id} project={project} accent={accent} readOnly clientView />
+                </React.Suspense>
+              )}
               {activeView === "geogrid" && geogridShown && (
                 <React.Suspense fallback={viewLoader}>
                   <GeoGridViewLazy project={project} accent={accent} onUpdate={() => {}} dfs={{}} readOnly clientView />

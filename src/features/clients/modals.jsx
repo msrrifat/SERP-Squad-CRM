@@ -227,7 +227,7 @@ export function ClientSettingsBody({ client, onChange, accent = "#0E7C66", compa
    Settings (Google sources & widget visibility apply to ALL projects; project
              details stay per-project via the picker). */
 export const ACCESS_TREE = [
-  { key: "perf", label: "Performance Studio", items: [["gbp", "Business Profiles"], ["web", "Website Performance & Analytics"], ["ranks", "Website Rank Tracking"], ["geogrid", "GBP Rank Tracking (geo grid)"]] },
+  { key: "perf", label: "Performance Studio", items: [["gbp", "Business Profiles"], ["web", "Website Performance & Analytics"], ["ranks", "Website Rank Tracking"], ["gscranks", "GSC Rank Tracking (Search Console)"], ["geogrid", "GBP Rank Tracking (geo grid)"]] },
   { key: "adsmgr", label: "Ads & Paid Marketing", items: [["ads", "Ads dashboard & campaign management"], ["adsperf", "Ads Performance (Performance Studio view)"]] },
   { key: "pm", label: "Project Management", items: [["records", "Records"], ["wiki", "Wiki"], ["chat", "Project chat"]] },
   { key: "opt", label: "Optimization Studio", items: [["ogbp", "Google Business Profile"], ["obing", "Bing Places"], ["oapple", "Apple Maps"], ["brandvoice", "Brand Voice"], ["webConnection", "Website — Connection"], ["webPages", "Website — Pages"], ["webPosts", "Website — Posts"], ["webMapping", "Website — Mapping & Content"], ["webBlogs", "Website — Blogs & FAQs"], ["webMedia", "Website — Media"], ["olistings", "Business Listings"], ["social", "Branding & Automation"], ["oindex", "Index Checker"]] },
@@ -242,6 +242,7 @@ export const CLIENT_ACCESS_TREE = [
     ["canViewGbp", "Business Profiles"],
     ["canViewWeb", "Website Performance & Analytics"],
     ["canViewRanks", "Website Rank Tracking"],
+    ["canViewGscRanks", "GSC Rank Tracking", "Keyword positions from Google Search Console (read-only)"],
     ["canViewGeogrid", "GBP Rank Tracking (geo grid)", "Read-only map reports — scans run agency-side only"],
   ] },
   { key: "ads", label: "Ads & Paid Marketing", items: [
@@ -261,7 +262,7 @@ export const CLIENT_ACCESS_TREE = [
 ];
 /* new clients automatically see the PERFORMANCE STUDIO of their projects only —
    ads, project management, reports and the agent are explicit opt-in toggles */
-export const CLIENT_DEFAULT_ON = ["canViewGbp", "canViewWeb", "canViewRanks", "canViewGeogrid"];
+export const CLIENT_DEFAULT_ON = ["canViewGbp", "canViewWeb", "canViewRanks", "canViewGscRanks", "canViewGeogrid"];
 
 export function ClientSettingsModal({ client, company, clients = null, onChange, onUpdateProject, onUpdateAllProjects, dfsConnected, accent, onDelete, onClose }) {
   const projects = client.projects || [];

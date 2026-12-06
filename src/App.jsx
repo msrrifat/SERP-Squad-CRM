@@ -103,7 +103,8 @@ const GeoGridView = lazyOf(() => import("./features/performance/geogrid.jsx"), "
 /* DataForSEO rank-tracking views fetch their OWN data — they render without the
    demo/aggregated `data` and never gate on it (live Google now shows inside
    Overview + Website Performance, not as its own view) */
-const SELF_DATA_VIEWS = ["ranks", "geogrid"];
+const SELF_DATA_VIEWS = ["ranks", "gscranks", "geogrid"];
+const GscRankView = lazyOf(() => import("./features/performance/gscranks.jsx"), "GscRankView");
 const GoogleLiveData = lazyOf(() => import("./features/performance/googlelive.jsx"), "GoogleLiveData");
 const GoogleSourcesConnector = lazyOf(() => import("./features/performance/googlelive.jsx"), "GoogleSourcesConnector");
 const ToolsPage = lazyOf(() => import("./features/tools/page.jsx"), "ToolsPage");
@@ -826,7 +827,7 @@ export default function App() {
      they came from (role auto or an explicit per-project grant). Applied to the
      SAME access object every gate reads, so a project with nothing left to show
      disappears from the sidebar instead of opening on a blank Performance tab. */
-  const PERF_KEYS = ["gbp", "web", "ranks", "geogrid"];
+  const PERF_KEYS = ["gbp", "web", "ranks", "gscranks", "geogrid"];
   const maskPerf = (eff) => { if (!canViewData) PERF_KEYS.forEach((k) => { if (k in eff) eff[k] = false; }); return eff; };
 
   /* a signed-in member only sees projects they're assigned to AND have at least
@@ -1556,7 +1557,7 @@ export default function App() {
     /* Overview summarizes the other performance views, so it needs at least
        one of them granted — otherwise a member with no performance section at
        all still landed on a full dashboard */
-    if (n.key === "overview") return !access || ["gbp", "web", "ranks", "geogrid"].some((k) => access[k]);
+    if (n.key === "overview") return !access || ["gbp", "web", "ranks", "gscranks", "geogrid"].some((k) => access[k]);
     /* live Google view has its own connect gate; ride on the website-data grant */
     if (!hasAccess(n.key)) return false;
     /* Business Profiles + both rank trackers are always available — the rank
@@ -2004,6 +2005,11 @@ export default function App() {
           {project && activeSection === "performance" && SELF_DATA_VIEWS.includes(activeView) && (
             <>
               {activeView === "ranks" && <RankTrackingView project={project} tracking={tracking} dfsConnected={activeDfs.connected} accent={accent} onAdd={addTracking} onDelete={deleteTracking} onDeleteMany={deleteTrackingMany} onRerun={applyRerun} onSetVolumes={applyVolumes} onSetPaused={setTrackingPaused} readOnly={!canKeywords} dfs={activeDfs} clientView={clientView} onSetWidget={setWidgetFlag} />}
+              {/* positions from Google Search Console: free, per day / week / month */}
+              {activeView === "gscranks" && (
+                <Lazy><GscRankView key={project.id} project={project} company={company} accent={accent} onUpdate={updateProject}
+                  clientView={clientView} readOnly={!canKeywords} /></Lazy>
+              )}
               {activeView === "geogrid" && (
                 <Lazy><GeoGridView project={project} accent={accent} onUpdate={updateProject}
                   dfs={activeDfs} placesKey={company.apis?.googlePlaces?.values?.apiKey} trackedKeywords={trackedKeywords}

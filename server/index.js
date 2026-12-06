@@ -34,6 +34,7 @@ import { DOMAINS, PROJECT_KEYED, splitWorkspace, joinWorkspace } from "../src/li
 import { mergeWorkspace } from "../src/lib/mergestate.js";
 import { mergeChatDocs, mergeMsgList, mergeReadMap } from "../src/lib/chatmerge.js";
 import { keepPmDoc } from "../src/lib/pmguard.js";
+import { addDays as gscAddDays, buildPeriods as gscBuildPeriods, foldTotals as gscFoldTotals, gscEarliest, gscGroupFor, gscRange, makeFold as gscMakeFold, periodIndexOf as gscPeriodIndexOf, shapeRows as gscShapeRows } from "../src/lib/gscranks.js";
 import { compactPerformanceEntry } from "../src/lib/geosnap.js";
 import { initAgentOps, agentOpsGet, agentOpsPost, agentOpsUpload } from "./agentops.js";
 
@@ -1038,6 +1039,132 @@ async function handleGscQuery(body) {
       if (out[0] === 200) { out[1].siteUsed = alt; out[1].siteRequested = body.siteUrl; }
       return out;
     }
+  } catch (e) { return gErr(e); }
+}
+/* ---- Search Console as a rank tracker (GSC Rank Tracking tab) ----------------
+   The position Google reports for every search query, per day, per calendar
+   week or per calendar month (src/lib/gscranks.js builds the periods). Free:
+   it is the property's own Search Console data, nothing is scanned.
+
+   Days come from one paged request by date and query. Weeks and months are
+   asked for one period at a time, so each position is Search Console's own
+   average for that period. `dataState: "all"` includes the latest days, which
+   Google may still revise; they come back marked as preliminary.
+
+   An answer is kept for 30 minutes per exact view, because one view is up to
+   70 requests to Google and the data changes about once a day. `force` asks
+   again. GSC_TEST_BASE is for tests only: a stand-in for Search Console. */
+const GSC_TEST_BASE = process.env.GSC_TEST_BASE || "";
+const gscRankCache = new Map();          // key -> { at, payload }
+const GSC_RANK_TTL = 30 * 60e3;
+async function handleGscRanks(body) {
+  if (!body?.connectionId || !body?.siteUrl) return [400, { error: "bad_request", detail: "connectionId and siteUrl required." }];
+  const range = gscRange(body.range).key, group = gscGroupFor(range, body.group);
+  const skipPartial = !!body.skipPartial;
+  const country = /^[a-z]{3}$/i.test(String(body.country || "")) ? String(body.country).toLowerCase() : "";
+  const device = ["MOBILE", "DESKTOP", "TABLET"].includes(String(body.device || "").toUpperCase()) ? String(body.device).toUpperCase() : "";
+  const match = String(body.match || "").trim().toLowerCase().slice(0, 120);
+  const limit = Math.min(Math.max(+body.limit || 1000, 50), 5000);
+  const must = [...new Set((Array.isArray(body.must) ? body.must : []).map((m) => String(m).trim().toLowerCase().slice(0, 200)).filter(Boolean))].slice(0, 500);
+  const detail = String(body.detail || "").trim().slice(0, 300);
+  const today = new Date().toISOString().slice(0, 10);
+  const key = JSON.stringify([body.connectionId, body.siteUrl, range, group, skipPartial, country, device, match, limit, must, detail, today]);
+  const hit = gscRankCache.get(key);
+  if (hit && !body.force && Date.now() - hit.at < GSC_RANK_TTL) return [200, { ...hit.payload, cachedAt: hit.at }];
+
+  const filtersFor = (extra = []) => {
+    const f = [...extra];
+    if (country) f.push({ dimension: "country", operator: "equals", expression: country });
+    if (device) f.push({ dimension: "device", operator: "equals", expression: device });
+    return f.length ? { dimensionFilterGroups: [{ filters: f }] } : {};
+  };
+  const matchFilter = match ? [{ dimension: "query", operator: "contains", expression: match }] : [];
+  const runFor = async (accessToken, siteUrl) => {
+    const base = `${GSC_TEST_BASE || "https://searchconsole.googleapis.com/webmasters/v3"}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`;
+    const ask = (q) => gPost(accessToken, base, { dataState: "all", ...q });
+    /* 1. per-day totals over everything Search Console keeps: the latest day
+          with data, and the site-wide trend for the periods */
+    const earliest = gscEarliest(today);
+    const dt = await ask({ startDate: earliest, endDate: today, dimensions: ["date"], rowLimit: 1000, ...filtersFor(matchFilter) });
+    const dayRows = (dt.rows || []).map((r) => ({ date: r.keys[0], clicks: r.clicks, impressions: r.impressions, position: r.position })).sort((a, b) => (a.date < b.date ? -1 : 1));
+    const lastDate = dayRows.length ? dayRows[dayRows.length - 1].date : null;
+    if (!lastDate) return [200, { live: true, range, group, lastDate: null, periods: [], totals: [], rows: [], totalQueries: 0, countries: [], empty: true }];
+    /* Google names the first day that is not final yet; without it, the last
+       two days are treated as preliminary */
+    const firstIncomplete = dt.metadata?.first_incomplete_date || (lastDate >= gscAddDays(today, -2) ? gscAddDays(today, -2) : null);
+    const periods = gscBuildPeriods({ range, group, lastDate, skipPartial, firstIncomplete, earliest });
+    if (!periods.length) return [200, { live: true, range, group, lastDate, periods: [], totals: [], rows: [], totalQueries: 0, countries: [], empty: true }];
+    const startDate = periods[0].start, endDate = periods[periods.length - 1].end;
+    const cut = (r, k) => ({ key: r.keys[0], clicks: r.clicks, impressions: r.impressions, position: Math.round(r.position * 10) / 10, ...(k ? { [k]: r.keys[0] } : {}) });
+
+    /* one keyword: the pages that rank for it, and the split by device and country */
+    if (detail) {
+      const eq = [{ dimension: "query", operator: "equals", expression: detail }];
+      const [pg, dv, co] = await Promise.all([
+        ask({ startDate, endDate, dimensions: ["page"], rowLimit: 25, ...filtersFor(eq) }),
+        ask({ startDate, endDate, dimensions: ["device"], rowLimit: 5, ...filtersFor(eq) }),
+        ask({ startDate, endDate, dimensions: ["country"], rowLimit: 12, ...filtersFor(eq) }),
+      ]);
+      return [200, { live: true, detail, range: { startDate, endDate },
+        pages: (pg.rows || []).map((r) => cut(r, "page")), devices: (dv.rows || []).map((r) => cut(r)), countries: (co.rows || []).map((r) => cut(r)) }];
+    }
+
+    const fold = gscMakeFold(periods.length);
+    let truncated = false;
+    const clean = (q) => (q && !String(q).includes('"') ? String(q) : null);
+    if (group === "day") {
+      /* every (day, query) pair in the range, 25,000 rows a page */
+      const PAGES = 10;
+      for (let page = 0; page < PAGES; page++) {
+        const d = await ask({ startDate, endDate, dimensions: ["date", "query"], rowLimit: 25000, startRow: page * 25000, ...filtersFor(matchFilter) });
+        const rows = d.rows || [];
+        for (const r of rows) { const q = clean(r.keys[1]); if (q) fold.add(q, gscPeriodIndexOf(periods, r.keys[0]), r.clicks, r.impressions, r.position); }
+        if (rows.length < 25000) break;
+        if (page === PAGES - 1) truncated = true;
+      }
+    } else {
+      /* one request per week or month: Search Console's own average for it */
+      const res = await pool(periods, async (per, idx) => {
+        const d = await ask({ startDate: per.start, endDate: per.end, dimensions: ["query"], rowLimit: 25000, ...filtersFor(matchFilter) });
+        const rows = d.rows || [];
+        for (const r of rows) { const q = clean(r.keys[0]); if (q) fold.add(q, idx, r.clicks, r.impressions, r.position); }
+        return rows.length;
+      }, 6);
+      const bad = res.find((x) => x && typeof x === "object" && x.error);
+      if (bad) throw new Error(bad.error);
+      truncated = res.some((n) => n >= 25000);
+    }
+    const { rows, totalQueries } = gscShapeRows(fold.map, periods.length, { limit, must });
+    /* the countries people searched from, for the country filter */
+    let countries = [];
+    try {
+      const co = await ask({ startDate, endDate, dimensions: ["country"], rowLimit: 60, ...(device ? { dimensionFilterGroups: [{ filters: [{ dimension: "device", operator: "equals", expression: device }] }] } : {}) });
+      countries = (co.rows || []).map((r) => ({ code: r.keys[0], clicks: r.clicks, impressions: r.impressions }));
+    } catch { /* the filter simply offers no list */ }
+    return [200, { live: true, range, group, lastDate, firstIncomplete, periods, totals: gscFoldTotals(dayRows, periods), rows, totalQueries, truncated, countries,
+      filters: { country, device, match }, limit }];
+  };
+
+  try {
+    const { accessToken } = GSC_TEST_BASE ? { accessToken: "test" } : await googleAccess(body.connectionId);
+    let out;
+    try { out = await runFor(accessToken, body.siteUrl); }
+    catch (e) {
+      /* the same fallback as the other Search Console calls: the saved
+         property is not readable by this account, the same domain's readable
+         property answers instead */
+      if (GSC_TEST_BASE || !/permission|not found|403|404/i.test(String(e?.message || e))) throw e;
+      const alt = await resolveGscSite(accessToken, body.siteUrl);
+      if (!alt) return [403, { error: "no_permission", siteUrl: body.siteUrl,
+        detail: `This Google account can't read "${body.siteUrl}" in Search Console, and no other verified property covers ${gscHost(body.siteUrl) || "that domain"}. Give the account access in Search Console → Settings → Users and permissions, then reselect the property in Website Performance.` }];
+      out = await runFor(accessToken, alt);
+      if (out[0] === 200) { out[1].siteUsed = alt; out[1].siteRequested = body.siteUrl; }
+    }
+    if (out[0] === 200) {
+      gscRankCache.set(key, { at: Date.now(), payload: out[1] });
+      if (gscRankCache.size > 12) gscRankCache.delete(gscRankCache.keys().next().value);
+    }
+    return out;
   } catch (e) { return gErr(e); }
 }
 /* ---- Search Console: what Google says about single addresses (URL Inspection, free, 2,000 a day for a property) ----
@@ -6418,7 +6545,7 @@ http.createServer(async (req, res) => {
     }
     /* the agent jar is streamed to disk, not parsed as JSON */
     if (req.method === "POST" && req.url.startsWith("/api/agentops/release/upload")) return await agentOpsUpload(req, send);
-    if (req.method === "POST" && ["/api/scan-listings", "/api/rerun", "/api/check-index", "/api/geo-grid", "/api/places-locate", "/api/share", "/api/serp-top", "/api/generate", "/api/profile-listings", "/api/ads/accounts", "/api/ads/metrics", "/api/ads/publish", "/api/auth/2fa/start", "/api/auth/2fa/verify", "/api/auth/device-check", "/api/custom/test", "/api/custom/deploy", "/api/dfs-balance", "/api/dfs/goto-convert", "/api/wp/media", "/api/wp/media-update", "/api/wp/content", "/api/wp/deploy", "/api/wp/cleanup", "/api/wp/test", "/api/wp/categories", "/api/posts/community", "/api/posts/competitors", "/api/wp/agent/key", "/api/wp/agent/pair", "/api/wp/agent/poll", "/api/wp/agent/result", "/api/wp/agent/status", "/api/wp/agent/exec", "/api/webflow/deploy", "/api/webflow/publish", "/api/pixel/verify", "/api/pixel/status", "/api/pixel/check", "/api/audit/website", "/api/crawl/sitemap", "/api/crawl/page", "/api/crawl/meta", "/api/audit/profile", "/api/leads/search", "/api/scrape-email", "/api/outreach/send", "/api/guestpost/search", "/api/guestpost/metrics", "/api/mail/test", "/api/mail/inbox", "/api/mail/message", "/api/rank/start", "/api/rank/status", "/api/rank/run", "/api/rank/run/status", "/api/rank/run/cancel", "/api/form/register", "/api/form/submit", "/api/form/leads", "/api/track/stats", "/api/kw/research", "/api/kw/domain", "/api/kw/locations", "/api/kw/volume", "/api/insight/audit", "/api/app/login", "/api/app/2fa", "/api/app/logout", "/api/state", "/api/state/client", "/api/state/domains", "/api/chat/send", "/api/chat/react", "/api/chat/read", "/api/chat/typing", "/api/seo-guide", "/api/product-guide", "/api/state/restore", "/api/state/backup-extract", "/api/oauth/google/start", "/api/social/start", "/api/social/status", "/api/social/disconnect", "/api/social/bluesky", "/api/social/pages", "/api/social/select", "/api/google/accounts", "/api/google/gsc/sites", "/api/google/gsc/query", "/api/google/ga4/properties", "/api/google/ga4/report", "/api/files"].includes(req.url) || (req.method === "POST" && req.url.startsWith("/api/agentops/"))) {
+    if (req.method === "POST" && ["/api/scan-listings", "/api/rerun", "/api/check-index", "/api/geo-grid", "/api/places-locate", "/api/share", "/api/serp-top", "/api/generate", "/api/profile-listings", "/api/ads/accounts", "/api/ads/metrics", "/api/ads/publish", "/api/auth/2fa/start", "/api/auth/2fa/verify", "/api/auth/device-check", "/api/custom/test", "/api/custom/deploy", "/api/dfs-balance", "/api/dfs/goto-convert", "/api/wp/media", "/api/wp/media-update", "/api/wp/content", "/api/wp/deploy", "/api/wp/cleanup", "/api/wp/test", "/api/wp/categories", "/api/posts/community", "/api/posts/competitors", "/api/wp/agent/key", "/api/wp/agent/pair", "/api/wp/agent/poll", "/api/wp/agent/result", "/api/wp/agent/status", "/api/wp/agent/exec", "/api/webflow/deploy", "/api/webflow/publish", "/api/pixel/verify", "/api/pixel/status", "/api/pixel/check", "/api/audit/website", "/api/crawl/sitemap", "/api/crawl/page", "/api/crawl/meta", "/api/audit/profile", "/api/leads/search", "/api/scrape-email", "/api/outreach/send", "/api/guestpost/search", "/api/guestpost/metrics", "/api/mail/test", "/api/mail/inbox", "/api/mail/message", "/api/rank/start", "/api/rank/status", "/api/rank/run", "/api/rank/run/status", "/api/rank/run/cancel", "/api/form/register", "/api/form/submit", "/api/form/leads", "/api/track/stats", "/api/kw/research", "/api/kw/domain", "/api/kw/locations", "/api/kw/volume", "/api/insight/audit", "/api/app/login", "/api/app/2fa", "/api/app/logout", "/api/state", "/api/state/client", "/api/state/domains", "/api/chat/send", "/api/chat/react", "/api/chat/read", "/api/chat/typing", "/api/seo-guide", "/api/product-guide", "/api/state/restore", "/api/state/backup-extract", "/api/oauth/google/start", "/api/social/start", "/api/social/status", "/api/social/disconnect", "/api/social/bluesky", "/api/social/pages", "/api/social/select", "/api/google/accounts", "/api/google/gsc/sites", "/api/google/gsc/query", "/api/google/gsc/ranks", "/api/google/ga4/properties", "/api/google/ga4/report", "/api/files"].includes(req.url) || (req.method === "POST" && req.url.startsWith("/api/agentops/"))) {
       /* /api/state carries the WHOLE workspace (tracking, geo-grid snapshots,
          saved keyword searches) — a tight cap here silently loses data */
       const bodyCap = (req.url === "/api/state" || req.url === "/api/state/domains") ? 32e6
@@ -6544,6 +6671,7 @@ http.createServer(async (req, res) => {
         : req.url === "/api/google/accounts" ? handleGoogleAccounts(body, req)
         : req.url === "/api/google/gsc/sites" ? await handleGscSites(body)
         : req.url === "/api/google/gsc/query" ? await handleGscQuery(body)
+        : req.url === "/api/google/gsc/ranks" ? await handleGscRanks(body)
         : req.url === "/api/google/ga4/properties" ? await handleGa4Properties(body)
         : req.url === "/api/google/ga4/report" ? await handleGa4Report(body)
         : await handleRerun(body);

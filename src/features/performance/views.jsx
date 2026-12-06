@@ -2359,6 +2359,7 @@ export const NAV = [
   { key: "gbp", label: "Business Profiles", icon: Building2 },
   { key: "web", label: "Website Performance & Analytics", icon: BarChart3 },
   { key: "ranks", label: "Website Rank Tracking", icon: Target },
+  { key: "gscranks", label: "GSC Rank Tracking", icon: Search },
   { key: "geogrid", label: "GBP Rank Tracking", icon: MapPin },
   { key: "adsperf", label: "Ads Performance", icon: Rocket },
 ];
