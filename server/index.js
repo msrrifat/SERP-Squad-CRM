@@ -61,6 +61,34 @@ const credsMissing = (body) => {
 };
 const authHeader = (c) => "Basic " + Buffer.from(`${c.login}:${c.password}`).toString("base64");
 
+/* ---- POISONED GOOGLE RESULTS ------------------------------------------
+   Since late September 2026 Google answers many automated requests with a
+   results page that looks normal and lists the wrong sites: the real top
+   results are left out and others take their place, differently on every
+   request. DataForSEO passes such a page on as a success, so a site that
+   ranks #1 is reported as "not in the top 100". Checked on 6 Dec 2026 on
+   five keywords of one project: none of DataForSEO's lists matched what
+   Google shows at the very address DataForSEO says it read.
+   DataForSEO's remedy (16 Nov 2026) is opt-in: with
+   `resolve_poisoned_results: true` it reads the page a second time in
+   Google's "Web" view, and where the two differ it replaces the organic rows
+   with the verified ones (marked `checks: ["from_web"]`). It costs one more
+   results page per task (standard queue $0.0006), whatever the depth.
+   Every Google organic request of the rank tracker carries it. Should
+   DataForSEO ever refuse the field, tasks go out without it for six hours
+   rather than failing (the 2 Dec outage over a retired field cost a day). */
+let poisonFixOffUntil = 0;
+const poisonFix = (pathSeg, t) => (pathSeg === "google/organic" && t && t.resolve_poisoned_results === undefined && Date.now() > poisonFixOffUntil ? { ...t, resolve_poisoned_results: true } : t);
+const poisonFixRefused = (msg) => {
+  const m = String(msg || "");
+  if (!/resolve_poisoned_results/i.test(m) || Date.now() <= poisonFixOffUntil) return false;
+  poisonFixOffUntil = Date.now() + 6 * 3600e3;
+  console.log("[dfs] resolve_poisoned_results was refused; tasks go out without it for six hours:", m.slice(0, 160));
+  return true;
+};
+/* how many organic rows of a result DataForSEO replaced with verified ones */
+const fromWebCount = (task) => (task?.result?.[0]?.items || []).filter((x) => x.type === "organic" && Array.isArray(x.checks) && x.checks.includes("from_web")).length;
+
 async function dfsLive(creds, pathSeg, task) { // pathSeg: "google/organic" | "bing/organic" | "google/maps"
   const res = await fetch(`${DFS_BASE}/serp/${pathSeg}/live/advanced`, {
     method: "POST",
@@ -234,7 +262,7 @@ async function dfsQueue(creds, pathSeg, tasks, { budgetMs = 480000, pollMs = 800
        and whatever the caller set (project + keyword/cell, so a late or
        duplicated delivery updates the right row). Index first, so parseInt
        still recovers it. */
-    let chunk = tasks.slice(i, i + 100).map((t, j) => ({ priority: 1, ...t, tag: `${i + j}${t.tag ? "~" + t.tag : ""}` }));
+    let chunk = tasks.slice(i, i + 100).map((t, j) => ({ priority: 1, ...poisonFix(pathSeg, t), tag: `${i + j}${t.tag ? "~" + t.tag : ""}` }));
     /* A POST that DataForSEO refuses must not end the scan. It used to: any
        non-200 answer threw, so one "HTTP 500, every task 50000 Internal
        Error" from their queue became "Live scan failed" with the raw JSON,
@@ -256,6 +284,8 @@ async function dfsQueue(creds, pathSeg, tasks, { budgetMs = 480000, pollMs = 800
       if (res.status === 401 || res.status === 402 || res.status === 403) throw new Error(`DataForSEO HTTP ${res.status}: ${res.status === 402 ? "insufficient balance" : "the login was not accepted"}`);
       const listed = Array.isArray(data?.tasks) ? data.tasks : [];
       if (!listed.length) { lastErr = `DataForSEO HTTP ${res.status}${data?.status_message && data.status_code !== 20000 ? `: ${String(data.status_message).slice(0, 120)}` : ""}`; continue; }
+      /* the verification field was refused: the same tasks go out again without it, at once */
+      if (listed.some((t) => t.status_code !== 20100 && poisonFixRefused(t.status_message))) { chunk = chunk.map(({ resolve_poisoned_results, ...c }) => c); attempt--; continue; }
       for (const t of listed) {
         const idx = parseInt(String(t.data?.tag ?? ""), 10);
         if (t.status_code !== 20100) lastErr = `task ${t.status_code}: ${t.status_message}`;
@@ -4433,7 +4463,7 @@ async function dfsPost(creds, pathSeg, tasks) {
        and whatever the caller set (project + keyword/cell, so a late or
        duplicated delivery updates the right row). Index first, so parseInt
        still recovers it. */
-    const chunk = tasks.slice(i, i + 100).map((t, j) => ({ priority: 1, ...t, tag: `${i + j}${t.tag ? "~" + t.tag : ""}` }));
+    const chunk = tasks.slice(i, i + 100).map((t, j) => ({ priority: 1, ...poisonFix(pathSeg, t), tag: `${i + j}${t.tag ? "~" + t.tag : ""}` }));
     const res = await fetch(`${DFS_BASE}/serp/${pathSeg}/task_post`, {
       method: "POST", headers, body: JSON.stringify(chunk), signal: AbortSignal.timeout(60000),
     });
@@ -4450,6 +4480,8 @@ async function dfsPost(creds, pathSeg, tasks) {
       if (res.ok && data) continue;
       throw new Error(`DataForSEO HTTP ${res.status}: ${String(data?.status_message && data.status_code !== 20000 ? data.status_message : text).slice(0, 200)}`);
     }
+    /* the verification field was refused: this batch goes out again without it (poisonFix leaves it off from here on) */
+    if (data.tasks.some((t) => t.status_code !== 20100 && poisonFixRefused(t.status_message))) { i -= 100; continue; }
     let named = 0;
     for (const t of data.tasks) {
       const idx = parseInt(String(t.data?.tag ?? ""), 10);
@@ -4511,14 +4543,18 @@ async function dfsTaskGet(creds, pathSeg, taskId, { strict = false } = {}) {
 /* live SERP for the worker: a depth-100 Google live call with the AI
    Overview can take well over a minute, and a call cut off client-side is
    still executed and billed — so the worker waits, instead of 35 s */
-async function dfsLiveSlow(creds, pathSeg, task) {
+async function dfsLiveSlow(creds, pathSeg, task, again = false) {
   const res = await fetch(`${DFS_BASE}/serp/${pathSeg}/live/advanced`, {
     method: "POST", headers: { Authorization: authHeader(creds), "Content-Type": "application/json" },
-    body: JSON.stringify([task]), signal: AbortSignal.timeout(150000),
+    body: JSON.stringify([poisonFix(pathSeg, task)]), signal: AbortSignal.timeout(150000),
   });
-  if (!res.ok) throw new Error(`DataForSEO HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = await res.json();
-  const t = data.tasks?.[0];
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* not JSON */ }
+  const t = data?.tasks?.[0];
+  /* the verification field was refused: once more without it */
+  if (!again && poisonFixRefused(t?.status_message || (res.ok ? "" : text))) return dfsLiveSlow(creds, pathSeg, task, true);
+  if (!res.ok && !t) throw new Error(`DataForSEO HTTP ${res.status}: ${text.slice(0, 300)}`);
   if (!t || t.status_code !== 20000) throw new Error(`DataForSEO task ${t?.status_code}: ${t?.status_message}`);
   return normalizeSerpItems(t);
 }
@@ -5066,7 +5102,8 @@ async function processRun(run) {
   const liveNeeded = [];
   const land = (it, task) => {
     const { position, absPos, url, gotoUrl, mapPos, packShown, aiPos, aiShown, aiRefs } = parseSerpRank(task, it.domain);
-    it.result = { position, absPos, url, mapPos, packShown, aiPos, aiShown, aiRefs, ...(gotoUrl ? { gotoUrl } : {}) };
+    const fixedRows = fromWebCount(task);
+    it.result = { position, absPos, url, mapPos, packShown, aiPos, aiShown, aiRefs, ...(gotoUrl ? { gotoUrl } : {}), ...(fixedRows ? { fromWeb: fixedRows } : {}) };
     it.status = "done"; it.doneAt = Date.now(); it.error = null;
   };
   let authProblem = null;
@@ -5274,6 +5311,7 @@ async function handleRankRunRaw(body, req) {
       if (body.noAi) delete task.load_async_ai_overview;
       if (body.noSeDomain) delete task.se_domain;
       if (body.priority === 2) task.priority = 2;
+      task.resolve_poisoned_results = !!body.fix;          // the probe says which way, whatever the default is
       probe = { task, mode: body.probe === "post" ? "post" : "live" };
       probeLog.push(Date.now());
       if (probe.mode === "post") {
@@ -5281,6 +5319,7 @@ async function handleRankRunRaw(body, req) {
         return [200, { live: true, keyword: it.keyword, probe, posted: p }];
       }
       delete task.priority;
+      probe.startedAt = Date.now();
       const res = await fetch(`${DFS_BASE}/serp/${it.engine}/organic/live/advanced`, { method: "POST", headers: { Authorization: authHeader(creds), "Content-Type": "application/json" }, body: JSON.stringify([task]), signal: AbortSignal.timeout(150000) });
       t = (await res.json().catch(() => null))?.tasks?.[0];
       if (!res.ok || !t) return [502, { error: "provider_error", detail: `DataForSEO HTTP ${res.status}` }];
@@ -5297,11 +5336,11 @@ async function handleRankRunRaw(body, req) {
       item_types: r.item_types,
       types: (r.items || []).reduce((m, x) => { m[x.type] = (m[x.type] || 0) + 1; return m; }, {}),
       organic: (r.items || []).filter((x) => x.type === "organic").slice(0, +body?.rows || 40).map((x) => ({
-        rg: x.rank_group, ra: x.rank_absolute, page: x.page, domain: x.domain, url: cut(x.url, 160), breadcrumb: cut(x.breadcrumb, 120), website_name: cut(x.website_name, 60), title: cut(x.title, 70),
+        rg: x.rank_group, ra: x.rank_absolute, page: x.page, checks: Array.isArray(x.checks) ? x.checks.join(",") : undefined, domain: x.domain, url: cut(x.url, 160), breadcrumb: cut(x.breadcrumb, 120), website_name: cut(x.website_name, 60), title: cut(x.title, 70),
       })),
       pack: (r.items || []).filter((x) => x.type === "local_pack").map((x) => ({ title: cut(x.title, 60), domain: x.domain, url: cut(x.url, 120) })),
     }));
-    return [200, { live: true, keyword: it.keyword, domain: it.domain, device: it.device, location: it.location, stored: it.result, doneAt: it.doneAt, recovered: it.recovered || null, probe,
+    return [200, { live: true, keyword: it.keyword, domain: it.domain, device: it.device, location: it.location, stored: it.result, doneAt: it.doneAt, recovered: it.recovered || null, probe, tookMs: probe?.startedAt ? Date.now() - probe.startedAt : null,
       task: { id: t.id, status_code: t.status_code, status_message: t.status_message, cost: t.cost, time: t.time, data: t.data, result_count: t.result_count }, results,
       parsedNow: t.status_code === 20000 ? parseSerpRank(JSON.parse(JSON.stringify(t)), it.domain) : null }];
   } catch (e) { return [502, { error: "provider_error", detail: String(e?.message || e).slice(0, 200) }]; }
