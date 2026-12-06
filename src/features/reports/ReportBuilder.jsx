@@ -702,8 +702,10 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
   };
   /* ---- keyword-ranking rows for a block -------------------------------
      A project tracks the same keyword in several locations (cities); the
-     report can show one location or all of them together (`b.city` is a
-     cityKey or "all"). "Top N" means the keywords that currently RANK inside
+     report can show one location, several, or all of them together.
+     `b.cities` is the list of chosen cityKeys (empty = every location); a
+     report saved before several could be chosen holds one key, or "all", in
+     `b.city`. "Top N" means the keywords that currently RANK inside
      the top N positions — not the first N rows — so "Top 100" lists every
      keyword on page 1-10 and nothing that is unranked. */
   const RANK_TIERS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
@@ -712,22 +714,40 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
     (tr || []).forEach((t) => { if (t.city && typeof t.city === "object") { const k = cityKey(t.city); if (!seen.has(k)) seen.set(k, cityLabel(t.city)); } });
     return [...seen].map(([key, label]) => ({ key, label }));
   };
+  /* the chosen locations that this project still tracks ([] = all of them) */
+  const rankCityKeys = (b, locs) => {
+    const raw = Array.isArray(b.cities) ? b.cities : (b.city && b.city !== "all" ? [b.city] : []);
+    return locs.filter((l) => raw.includes(l.key)).map((l) => l.key);
+  };
   const rankRowsFor = (tr, b) => {
     const all = tr || [];
-    const pool = b.city && b.city !== "all" ? all.filter((t) => t.city && typeof t.city === "object" && cityKey(t.city) === b.city) : all;
+    const locs = rankLocsOf(all);
+    const chosen = new Set(rankCityKeys(b, locs));
+    const pool = chosen.size ? all.filter((t) => t.city && typeof t.city === "object" && chosen.has(cityKey(t.city))) : all;
     /* best CURRENT position first — a ranking report opens with what is
        winning; keywords with no position yet sink to the bottom */
     const sorted = [...pool].sort((x, y) => {
       const px = x.stats?.cur, py = y.stats?.cur;
       const vx = px == null || px > 100 ? 1e6 : px, vy = py == null || py > 100 ? 1e6 : py;
-      return vx - vy || (x.keyword || "").localeCompare(y.keyword || "");
+      return vx - vy || (x.keyword || "").localeCompare(y.keyword || "") || cityLabel(x.city).localeCompare(cityLabel(y.city));
     });
     const top = b.limit && b.limit !== "all" ? +b.limit : null;
     const rows = top ? sorted.filter((t) => t.stats?.cur != null && t.stats.cur <= top) : sorted;
-    return { rows, pool, top, locLabel: b.city && b.city !== "all" ? (rankLocsOf(all).find((l) => l.key === b.city)?.label || "") : "" };
+    const labels = locs.filter((l) => chosen.has(l.key)).map((l) => l.label);
+    /* the same keyword is tracked in each location, so a table that covers
+       more than one says which location every row belongs to — unless the
+       City column was switched off by hand */
+    const multi = (chosen.size || locs.length) > 1;
+    /* a long choice is named by its first few cities and a count */
+    const named = labels.length <= 4 ? labels.join(" · ") : `${labels.slice(0, 3).join(" · ")} and ${labels.length - 3} more`;
+    return {
+      rows, pool, top, multi, showCity: b.showCity ?? multi,
+      locLabel: named,                                                                   // heading line
+      locText: labels.length > 1 ? `${labels.length} locations (${named})` : named,      // inside a sentence
+    };
   };
   const rankFootnote = (r) => {
-    const where = r.locLabel ? ` in ${r.locLabel}` : "";
+    const where = r.locText ? ` in ${r.locText}` : "";
     if (r.top) return `${r.rows.length} of ${r.pool.length} tracked keywords${where} rank in the top ${r.top}, best current position first.`;
     return r.locLabel ? `All ${r.pool.length} tracked keywords${where}, best current position first.` : "";
   };
@@ -737,13 +757,13 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
      copy fits on one line on the page (or the reverse), and every row's
      height is mis-predicted by a text line. Fixed widths make the measuring
      copy and every printed part wrap identically. */
-  const rankColsOf = (b) => {
-    const cols = [["keyword", 30], ...(b.showCity ? [["city", 16]] : []), ["start", 9], ["current", 9],
+  const rankColsOf = (b, showCity) => {
+    const cols = [["keyword", 30], ...(showCity ? [["city", 21]] : []), ["start", 9], ["current", 9],
       ...(b.showMap !== false ? [["map", 8]] : []), ...(b.showAi !== false ? [["ai", 9]] : []), ["d30", 7], ["life", 8], ["url", 16]];
     const sum = cols.reduce((a, c) => a + c[1], 0);
     return cols.map(([k, w]) => [k, (w / sum * 100).toFixed(2) + "%"]);
   };
-  const RankCols = ({ b }) => <colgroup>{rankColsOf(b).map(([k, w]) => <col key={k} style={{ width: w }} />)}</colgroup>;
+  const RankCols = ({ b, city }) => <colgroup>{rankColsOf(b, city).map(([k, w]) => <col key={k} style={{ width: w }} />)}</colgroup>;
   /* everything a geo-grid section draws, resolved once — shared by the
      renderer and the paginator, which divides the section by keyword card */
   const geoPartsOf = (b) => {
@@ -1164,10 +1184,10 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
       return (
       <div>
         <table className="w-full text-[12.5px]" style={{ tableLayout: "fixed" }}>
-          <RankCols b={b} />
-          <thead><tr className="border-b border-gray-100"><th className={th}>Keyword</th>{b.showCity && <th className={th}>City</th>}<th className={th}>Start</th><th className={th}>Current</th>{b.showMap !== false && <th className={th}>Map pack</th>}{b.showAi !== false && <th className={th}>AI Overview</th>}<th className={th}>30d</th><th className={th}>Lifetime</th><th className={th}>Ranking URL</th></tr></thead>
+          <RankCols b={b} city={rr.showCity} />
+          <thead><tr className="border-b border-gray-100"><th className={th}>Keyword</th>{rr.showCity && <th className={th}>City</th>}<th className={th}>Start</th><th className={th}>Current</th>{b.showMap !== false && <th className={th}>Map pack</th>}{b.showAi !== false && <th className={th}>AI Overview</th>}<th className={th}>30d</th><th className={th}>Lifetime</th><th className={th}>Ranking URL</th></tr></thead>
           <tbody>{sliceRows(b, rr.rows).map((t) => (
-            <tr key={t.id} data-rbrow><td className={td + " font-medium"}>{t.keyword}</td>{b.showCity && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
+            <tr key={t.id} data-rbrow><td className={td + " font-medium"}>{t.keyword}</td>{rr.showCity && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
               <td className={td}><RankChip pos={t.stats.start} muted /></td><td className={td}><RankChip pos={t.stats.cur} /></td>
               {b.showMap !== false && <td className={td}>{t.mapPos != null ? <span className="ll-mono rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700">#{t.mapPos}</span> : <span className="text-gray-300">—</span>}</td>}
               {b.showAi !== false && <td className={td}>{t.aiPos != null ? <span className="ll-mono rounded-md bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">#{t.aiPos}</span> : <span className="text-gray-300">—</span>}</td>}
@@ -1178,7 +1198,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
                   : <span className="text-gray-300">—</span>}</td></tr>
           ))}</tbody>
         </table>
-        {rr.rows.length === 0 && <div className="px-3 py-3 text-[12px] text-gray-400">No tracked keyword {rr.locLabel ? `in ${rr.locLabel} ` : ""}currently ranks in the top {rr.top}.</div>}
+        {rr.rows.length === 0 && <div className="px-3 py-3 text-[12px] text-gray-400">No tracked keyword {rr.locText ? `in ${rr.locText} ` : ""}currently ranks in the top {rr.top}.</div>}
         {note && <div className="pt-1.5 text-[10.5px] text-gray-400">{note}</div>}
       </div>
       );
@@ -1554,7 +1574,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
             <ProjectMark project={cp.project} />
             <div>
               <div className="ll-display text-[15px] font-semibold leading-tight">{cp.project.name}</div>
-              <div className="text-[10.5px] text-gray-400">{rr.locLabel || (b.showCity ? [...new Set(cp.tracking.map((t) => cityLabel(t.city)))].join(" · ") : cp.project.website) || cp.project.website}</div>
+              <div className="text-[10.5px] text-gray-400">{rr.locLabel || cp.project.website}</div>
             </div>
           </div>
           <SourceTag label={rr.top ? `Top ${rr.top} rankings` : "Keyword rankings"} />
@@ -1571,14 +1591,14 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
         )}
         {showKeywords && (
         <table className="w-full text-[12px]" style={{ tableLayout: "fixed" }}>
-          <RankCols b={b} />
+          <RankCols b={b} city={rr.showCity} />
           <thead><tr className="border-b border-gray-100">
-            <th className={th}>Keyword</th>{b.showCity && <th className={th}>City</th>}<th className={th}>Start</th>
+            <th className={th}>Keyword</th>{rr.showCity && <th className={th}>City</th>}<th className={th}>Start</th>
             <th className={th}>Current</th>{b.showMap !== false && <th className={th}>Map pack</th>}{b.showAi !== false && <th className={th}>AI Overview</th>}
             <th className={th}>30d</th><th className={th}>Lifetime</th><th className={th}>URL</th>
           </tr></thead>
           <tbody>{rows.map((t) => (
-            <tr key={t.id} data-rbrow><td className={td + " font-medium"}>{t.keyword}</td>{b.showCity && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
+            <tr key={t.id} data-rbrow><td className={td + " font-medium"}>{t.keyword}</td>{rr.showCity && <td className={td + " text-gray-500"}>{cityLabel(t.city)}</td>}
               <td className={td}><RankChip pos={t.stats.start} muted /></td><td className={td}><RankChip pos={t.stats.cur} /></td>
               {b.showMap !== false && <td className={td}>{t.mapPos != null ? <span className="ll-mono rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700">#{t.mapPos}</span> : <span className="text-gray-300">—</span>}</td>}
               {b.showAi !== false && <td className={td}>{t.aiPos != null ? <span className="ll-mono rounded-md bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">#{t.aiPos}</span> : <span className="text-gray-300">—</span>}</td>}
@@ -1591,7 +1611,7 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
         </table>
         )}
         {showKeywords && rows.length === 0 && !b._part && (
-          <div className="rounded-lg bg-gray-50 px-3 py-2 text-[12px] text-gray-400">No tracked keyword{rr.locLabel ? ` in ${rr.locLabel}` : ""} currently ranks in the top {rr.top}.</div>
+          <div className="rounded-lg bg-gray-50 px-3 py-2 text-[12px] text-gray-400">No tracked keyword{rr.locText ? ` in ${rr.locText}` : ""} currently ranks in the top {rr.top}.</div>
         )}
         {showKeywords && rankFootnote(rr) && (
           <div className="pt-1.5 text-[10px] text-gray-400">{rankFootnote(rr)}</div>
@@ -1842,6 +1862,56 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
     </Labeled>
   );
 
+  /* Locations of a ranking table: click a city to add it, click it again to
+     take it out. No city chosen (or every one) is "All locations". */
+  const rankCityPick = (b, tr) => {
+    const locs = rankLocsOf(tr);
+    const chosen = rankCityKeys(b, locs);
+    const setKeys = (keys) => patch(b.id, keys.length && keys.length < locs.length
+      ? { cities: keys, city: keys.length === 1 ? keys[0] : "all" }
+      : { cities: [], city: "all" });
+    const chip = (on) => (on ? { borderColor: accent, background: accent + "14", color: accent } : { borderColor: "#E5E7EB", color: "#6B7280" });
+    return (
+      <div className="sm:col-span-3">
+        <Labeled label={locs.length > 1 ? "Locations (click a city to add it or take it out)" : "Locations"}>
+          <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+            <button type="button" onClick={() => setKeys([])} aria-pressed={!chosen.length}
+              className="rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold" style={chip(!chosen.length)}>
+              All locations
+            </button>
+            {locs.map((l) => {
+              const on = chosen.includes(l.key);
+              return (
+                <button key={l.key} type="button" aria-pressed={on}
+                  onClick={() => setKeys(locs.map((x) => x.key).filter((k) => (k === l.key ? !on : chosen.includes(k))))}
+                  className="rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold" style={chip(on)}>
+                  {l.label}
+                </button>
+              );
+            })}
+          </div>
+        </Labeled>
+      </div>
+    );
+  };
+  /* the City column is on by itself whenever the table covers more than one location */
+  const rankColsPick = (b, tr) => {
+    const rr = rankRowsFor(tr, b);
+    /* a City choice that matches the automatic one is not kept, so the column
+       goes on following the number of locations */
+    const flip = (k, on) => patch(b.id, { [k]: k === "showCity" && !on === rr.multi ? null : !on });
+    return (
+    <Labeled label="Columns">
+      <div className="flex flex-wrap gap-1.5">
+        {[["showCity", "City", rr.showCity], ["showMap", "Map pack", b.showMap !== false], ["showAi", "AI Overview", b.showAi !== false]].map(([k, label, on]) => (
+          <button key={k} type="button" aria-pressed={!!on} onClick={() => flip(k, on)}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-500 hover:bg-gray-50"}`}>{label}</button>
+        ))}
+      </div>
+    </Labeled>
+    );
+  };
+
   const renderSettings = (b) => {
     if (b.type === "geoReport") {
       const cp = projOf(b.projectId);
@@ -2008,26 +2078,14 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
         </Labeled>
         {b.kind === "rank" ? (
           <>
-            <Labeled label="Location">
-              <select value={b.city || "all"} onChange={(e) => patch(b.id, { city: e.target.value })} className={inputCls + " bg-white"}>
-                <option value="all">All locations together</option>
-                {rankLocsOf(tracking).map((l) => <option key={l.key} value={l.key}>{l.label}</option>)}
-              </select>
-            </Labeled>
             <Labeled label="Keywords ranked in">
               <select value={b.limit || "all"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
                 {RANK_TIERS.map((n) => <option key={n} value={n}>Top {n} positions</option>)}
                 <option value="all">All keywords</option>
               </select>
             </Labeled>
-            <Labeled label="Columns">
-              <div className="flex flex-wrap gap-1.5">
-                {[["showCity", "City", !!b.showCity], ["showMap", "Map pack", b.showMap !== false], ["showAi", "AI Overview", b.showAi !== false]].map(([k, label, on]) => (
-                  <button key={k} type="button" onClick={() => patch(b.id, { [k]: !on })}
-                    className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-500 hover:bg-gray-50"}`}>{label}</button>
-                ))}
-              </div>
-            </Labeled>
+            {rankColsPick(b, tracking)}
+            {rankCityPick(b, tracking)}
           </>
         ) : (
           <>
@@ -2191,12 +2249,6 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
           </>
         ) : (
           <>
-            <Labeled label="Location">
-              <select value={b.city || "all"} onChange={(e) => patch(b.id, { city: e.target.value })} className={inputCls + " bg-white"}>
-                <option value="all">All locations together</option>
-                {rankLocsOf(projOf(b.projectId)?.tracking).map((l) => <option key={l.key} value={l.key}>{l.label}</option>)}
-              </select>
-            </Labeled>
             <Labeled label="Keywords ranked in">
               <select value={b.limit || "10"} onChange={(e) => patch(b.id, { limit: e.target.value })} className={inputCls + " bg-white"}>
                 {RANK_TIERS.map((n) => <option key={n} value={n}>Top {n} positions</option>)}
@@ -2208,6 +2260,8 @@ function ReportBuilderInner({ project, data, tracking, clientProjects = [], reco
                 value={b.show === "summary" ? "Summary" : b.show === "keywords" ? "Keywords" : "Both"}
                 onChange={(v) => patch(b.id, { show: v === "Both" ? "both" : v.toLowerCase() })} accent={accent} />
             </Labeled>
+            {rankCityPick(b, projOf(b.projectId)?.tracking)}
+            <div className="sm:col-span-3">{rankColsPick(b, projOf(b.projectId)?.tracking)}</div>
             <div className="sm:col-span-3">
               <Labeled label="Summary counters — how many keywords rank inside each position band">
                 <div className="flex flex-wrap gap-1.5">
