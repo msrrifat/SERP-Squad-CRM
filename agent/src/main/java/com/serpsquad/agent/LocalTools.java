@@ -43,14 +43,18 @@ final class LocalTools {
     private final Path driveCache;            // <home>/work/<project>/drive
     private final Repo repo;                  // null when the project has no repository on this computer
     private final Path output;                // where working documents go (may lie inside Google Drive for desktop); null when none is set
+    private final boolean ownOutput;          // true when that folder is this program's own (work/<project>/documents), not one the manager chose
+    private final DriveStore store;           // which of these files are kept in the agency's Google Drive, and the way there
     private final boolean vision;
     private final Map<String, Set<String>> driveSeen = new HashMap<>();     // per source: the Drive ids listed in this run (folders and files)
     private final Map<String, String> driveNames = new HashMap<>();         // Drive id -> file name
     private final List<String> names = new ArrayList<>();
 
-    LocalTools(Config cfg, JsonNode task) { this(cfg, task, null); }
+    LocalTools(Config cfg, JsonNode task) { this(cfg, task, null, null); }
 
-    LocalTools(Config cfg, JsonNode task, Vault vault) {
+    LocalTools(Config cfg, JsonNode task, Vault vault) { this(cfg, task, vault, null); }
+
+    LocalTools(Config cfg, JsonNode task, Vault vault, CrmClient crm) {
         this.cfg = cfg;
         this.task = task;
         String pid = task.path("projectId").asText("project").replaceAll("[^A-Za-z0-9_-]", "");
@@ -59,8 +63,11 @@ final class LocalTools {
         this.driveCache = root.resolve("drive");
         this.repo = task.path("repo").isObject() && Repo.validUrl(task.path("repo").path("url").asText("")) ? new Repo(cfg, pid).with(vault, task.path("repo").path("method").asText("key")) : null;
         this.vision = task.path("vision").asBoolean(false);
+        this.store = new DriveStore(crm, task.path("id").asText(""), task.path("projectId").asText(""), root, task.path("store"));
         String out = task.path("output").path("folder").asText("");
-        this.output = out.isBlank() ? null : home(out);
+        /* no folder chosen for working documents, but they are kept in Google Drive: they are made in a folder of this program's own */
+        this.ownOutput = out.isBlank() && store.on("documents");
+        this.output = out.isBlank() ? (ownOutput ? root.resolve("documents") : null) : home(out);
         try {
             Files.createDirectories(files);
             Path about = root.resolve("About this folder.txt");
@@ -71,6 +78,34 @@ final class LocalTools {
     }
 
     boolean has(String name) { return names.contains(name); }
+
+    /**
+     * When the task has ended: what belongs in Google Drive and is not there
+     * yet is sent (files from before Drive was switched on included), and
+     * where Drive is the only home, the copies on this computer are removed.
+     * A folder the manager chose for working documents is never emptied: it
+     * may be somebody's own folder, or one Drive for desktop keeps in sync.
+     */
+    void finish() {
+        try {
+            store.catchUp("notes", files);
+            if (output != null) store.catchUp("documents", output);
+            store.tidy("notes", files);
+            if (ownOutput) store.tidy("documents", output);
+        } catch (Throwable e) {
+            Log.warn("The project's files could not be brought to Google Drive after the task: " + e.getMessage());
+        }
+    }
+
+    /** The same catching up for a project that is not being worked on right now (the worker does this between tasks). */
+    static int catchUpProject(CrmClient crm, Path projectRoot, String projectId, JsonNode modes) {
+        DriveStore s = new DriveStore(crm, "", projectId, projectRoot, modes);
+        Path notes = projectRoot.resolve("files"), docs = projectRoot.resolve("documents");
+        int n = s.catchUp("notes", notes) + s.catchUp("documents", docs);
+        s.tidy("notes", notes);
+        s.tidy("documents", docs);
+        return n;
+    }
 
     boolean hasResources() { return task.path("resources").size() > 0; }
 
@@ -206,7 +241,39 @@ final class LocalTools {
 
     // ---------- the working folder ----------
 
+    /**
+     * Where Drive is the only home of a kind of file, a listing comes from
+     * Drive, with what is on this computer and not sent yet added to it.
+     * Null when this kind of file is listed from this computer as before.
+     */
+    private String driveListing(String cat, Path base, String folder, String none) throws IOException {
+        List<String[]> inDrive = store.list(cat);
+        if (inDrive == null) return null;
+        String under = folder == null ? "" : folder.trim().replace('\\', '/').replaceAll("^/+|/+$", "");
+        inside(base, under);
+        java.util.TreeMap<String, String> rows = new java.util.TreeMap<>();
+        for (String[] e : inDrive) if (under.isEmpty() || e[0].startsWith(under + "/")) rows.put(e[0], e[0] + "  (" + size(Long.parseLong(e[1])) + (e[2].isEmpty() ? "" : ", saved " + e[2]) + ", in Google Drive)");
+        Path dir = inside(base, under);
+        if (Files.isDirectory(dir)) {
+            try (Stream<Path> w = Files.walk(dir, 6)) {
+                for (Path f : (Iterable<Path>) w::iterator) {
+                    String nm = f.getFileName().toString();
+                    if (!Files.isRegularFile(f) || nm.startsWith(".") || nm.startsWith("~$") || nm.endsWith(".tmp") || nm.endsWith(".part")) continue;
+                    String rel = base.toAbsolutePath().normalize().relativize(f.toAbsolutePath().normalize()).toString().replace('\\', '/');
+                    rows.putIfAbsent(rel, rel + "  (" + size(Files.size(f)) + ", on this computer, not in Google Drive yet)");
+                }
+            }
+        }
+        if (rows.isEmpty()) return none;
+        StringBuilder out = new StringBuilder("Kept in the agency's Google Drive:\n");
+        int n = 0;
+        for (String r : rows.values()) { if (++n > 300) { out.append("… and more. List a sub-folder.\n"); break; } out.append(r).append('\n'); }
+        return out.toString();
+    }
+
     private String filesList(String folder) throws IOException {
+        String fromDrive = driveListing("notes", files, folder, folder.isBlank() ? "The working folder is empty. Nothing has been saved for this project yet." : "That folder is empty.");
+        if (fromDrive != null) return fromDrive;
         Path dir = inside(files, folder);
         if (!Files.isDirectory(dir)) return folder.isBlank() ? "The working folder is empty. Nothing has been saved for this project yet." : "There is no folder \"" + folder + "\".";
         StringBuilder out = new StringBuilder();
@@ -229,6 +296,7 @@ final class LocalTools {
 
     private String fileRead(String path, int from) throws IOException {
         Path f = inside(files, path);
+        store.fetch("notes", files, f);
         if (!Files.isRegularFile(f)) throw new IOException("There is no file \"" + path + "\" in the working folder.");
         if (Files.size(f) > 3_000_000) throw new IOException("That file is too large to read here.");
         return window(Files.readString(f, StandardCharsets.UTF_8), from, "call file_read again with");
@@ -242,13 +310,14 @@ final class LocalTools {
         if (Redact.hasSecret(text)) throw new IOException("That text contains something that looks like a password or a key, so it is not saved. Leave it out.");
         if (treeSize(files) + text.length() > FOLDER_CAP) throw new IOException("The project's working folder is full (" + size(FOLDER_CAP) + "). Shorten or replace old files.");
         Files.createDirectories(f.getParent());
+        if (append) store.fetch("notes", files, f);        // what is added to may live in Drive only
         if (append && Files.exists(f)) Files.writeString(f, text, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
         else {
             Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
             Files.writeString(tmp, text, StandardCharsets.UTF_8);
             Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING);
         }
-        return "Saved " + files.relativize(f).toString().replace('\\', '/') + " (" + size(Files.size(f)) + ").";
+        return "Saved " + files.toAbsolutePath().normalize().relativize(f).toString().replace('\\', '/') + " (" + size(Files.size(f)) + ")." + store.put("notes", files, f);
     }
 
     // ---------- working documents ----------
@@ -267,7 +336,10 @@ final class LocalTools {
     }
 
     private String workList(String folder) throws IOException {
-        Path root = needOutput(), dir = inside(root, folder);
+        Path root = needOutput();
+        String fromDrive = driveListing("documents", root, folder, "No working documents are saved yet.");
+        if (fromDrive != null) return fromDrive;
+        Path dir = inside(root, folder);
         if (!Files.isDirectory(dir)) return "There is no folder \"" + folder + "\" among the working documents.";
         StringBuilder out = new StringBuilder();
         int n = 0;
@@ -292,6 +364,7 @@ final class LocalTools {
         name = java.util.Arrays.stream(name.split("/")).map((x) -> x.replaceAll("[^\\p{L}\\p{N} ._()&,+-]", " ").replaceAll("\\s+", " ").trim()).filter((x) -> !x.isEmpty() && !x.equals(".") && !x.equals("..")).collect(java.util.stream.Collectors.joining("/"));
         if (name.isEmpty() || name.length() > 140) throw new IOException("Give the file a short, clear name.");
         Path f = inside(root, name + (kind.equals("sheet") ? ".xlsx" : ".docx"));
+        store.fetch("documents", root, f);       // a file of this name may live in Drive only
         boolean exists = Files.exists(f), append = in.path("append").asBoolean(false), replace = in.path("replace").asBoolean(false);
         String rel = root.toAbsolutePath().normalize().relativize(f).toString().replace('\\', '/');
         if (treeSize(root) > 2L * 1024 * 1024 * 1024) throw new IOException("The folder for working documents holds more than 2 GB. Ask the manager to tidy it.");
@@ -302,7 +375,7 @@ final class LocalTools {
             if (Redact.hasSecret(text)) throw new IOException("The content contains something that looks like a password or a key, so it is not saved. Leave it out.");
             if (exists && !replace) throw new IOException("A document named \"" + rel + "\" already exists. Choose another name (for example with the date), or say replace: true to replace it.");
             Office.writeDocument(f, text);
-            return (exists ? "Replaced " : "Saved ") + rel + " (a Word document, " + size(Files.size(f)) + ")." + driveNote();
+            return (exists ? "Replaced " : "Saved ") + rel + " (a Word document, " + size(Files.size(f)) + ")." + driveNote() + store.put("documents", root, f);
         }
         List<List<String>> rows = new ArrayList<>();
         for (JsonNode r : in.path("rows")) {
@@ -330,11 +403,12 @@ final class LocalTools {
             throw new IOException("A sheet named \"" + rel + "\" already exists. Say append: true to add rows to it, replace: true to replace it, or choose another name.");
         }
         Office.writeSheet(f, rows, tab);
-        return (exists && append ? "Added " + added + " row" + (added == 1 ? "" : "s") + " to " : exists ? "Replaced " : "Saved ") + rel + " (an Excel sheet, " + rows.size() + " rows with the header, " + size(Files.size(f)) + ")." + driveNote();
+        return (exists && append ? "Added " + added + " row" + (added == 1 ? "" : "s") + " to " : exists ? "Replaced " : "Saved ") + rel + " (an Excel sheet, " + rows.size() + " rows with the header, " + size(Files.size(f)) + ")." + driveNote() + store.put("documents", root, f);
     }
 
     private String workRead(String name, int from) throws IOException {
         Path root = needOutput(), f = inside(root, name);
+        store.fetch("documents", root, f);
         if (!Files.isRegularFile(f)) throw new IOException("There is no working document \"" + Json.clip(name, 120) + "\". See work_files_list.");
         if (Files.size(f) > 30_000_000) throw new IOException("That file is too large to read here.");
         String e = ext(f.getFileName().toString());

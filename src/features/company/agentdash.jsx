@@ -3307,6 +3307,107 @@ function DriveCard({ data, accent, act, busy }) {
     </Card>
   );
 }
+/* Google Drive as the home of the agent's own files: connect a Google account, choose what is kept where */
+const STORE_MODES = [["local", "On the computer"], ["drive", "Google Drive"], ["both", "Both"]];
+/* the choice of place for one kind of data, and one row of the "what is kept where" list (module level: defined inside the card they would be made anew, and their buttons replaced, at every refresh) */
+function StoreWhere({ value, onPick, accent, disabled, connected }) {
+  return (
+    <div className="inline-flex rounded-lg border border-gray-200 p-0.5" role="group">
+      {STORE_MODES.map(([k, label]) => (
+        <button key={k} type="button" disabled={disabled || (!connected && k !== "local")} aria-pressed={value === k} onClick={() => value !== k && onPick(k)}
+          className="rounded-md px-2.5 py-1 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40" style={value === k ? { background: accent, color: "#fff" } : { color: "#4B5563" }}>{label}</button>
+      ))}
+    </div>
+  );
+}
+function StoreRow({ title, hint, children }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-gray-100 py-2.5 first:border-t-0">
+      <div className="min-w-0 flex-1"><div className="text-[12.5px] font-medium text-gray-800">{title}</div><div className="text-[11.5px] leading-5 text-gray-500">{hint}</div></div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+function DriveStoreCard({ data, accent, act, busy }) {
+  const d = data.driveStore || { connected: false, settings: { notes: "local", documents: "local", reports: false, proof: false } };
+  const s = d.settings, [test, setTest] = useState(null), [waiting, setWaiting] = useState(false), [msg, setMsg] = useState("");
+  /* the sign-in happens in a window of its own; when Google sends it back, that window says so and this screen reloads */
+  useEffect(() => {
+    const on = (e) => { if (e?.data && typeof e.data === "object" && e.data.agentDrive) { setWaiting(false); setMsg(e.data.agentDrive === "ok" ? "" : "The Google account was not connected. Try again."); act("overview"); } };
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, [act]);
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const t = setInterval(() => act("overview"), 4000), stop = setTimeout(() => setWaiting(false), 10 * 60e3);
+    return () => { clearInterval(t); clearTimeout(stop); };
+  }, [waiting, act]);
+  useEffect(() => { if (d.connected) setWaiting(false); }, [d.connected]);
+  const connect = async () => {
+    setMsg(""); setTest(null);
+    /* the window is opened at once, while the click still counts as the person's own, and sent to Google when the address has arrived:
+       a window opened only after the answer is one many browsers block */
+    const w = window.open("", "serpsquad-agent-drive", "width=540,height=720");
+    try { if (w) w.document.write("<title>Google Drive</title><body style=\"font:14px system-ui;color:#6B7280;padding:40px;text-align:center\">Opening Google's sign-in…</body>"); } catch { /* the window shows nothing for a moment */ }
+    const o = await act("drivestore", { action: "connect" });
+    if (!o || o.demo || !o.authUrl) { try { if (w) w.close(); } catch { /* closed already */ } if (o?.demo) act("overview"); return; }
+    if (w) w.location.href = o.authUrl; else { setMsg("Your browser blocked the sign-in window. Allow pop-ups for this page and press Connect again."); return; }
+    setWaiting(true);
+  };
+  const disconnect = async () => { if (await askConfirm({ title: "Disconnect the Google account?", message: "The agent stops keeping files in that Drive, and everything is kept on its computer again. The files already in Drive stay where they are. The sign-in is deleted from this server and withdrawn at Google.", confirmLabel: "Disconnect", danger: true })) { await act("drivestore", { action: "disconnect" }); setTest(null); } };
+  const set = (patch) => act("drivestore", { action: "save", settings: patch });
+  const runTest = async () => { setTest({ running: true }); try { const o = await api("drivestore", { action: "test" }); setTest(o.test); act("overview"); } catch (e) { setTest({ ok: false, detail: String(e.message || e) }); } };
+  return (
+    <Card className="p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-gray-900"><FolderInput size={15} style={{ color: accent }} /> Google Drive storage (your Google account)</div>
+        {d.connected ? <Chip fg="#15803D" bg="#DCFCE7">Connected</Chip> : <Chip>Not connected</Chip>}
+      </div>
+      <div className="mt-1 text-[11.5px] leading-5 text-gray-500">Connect a Google account and the agent keeps its work in that account's Drive: research notes, working documents, copies of its reports and screenshots. Below you choose, for each kind, whether it is kept in Drive, on the agent's computer, or both. Google is asked for one permission only: to create files in that Drive and to open the files this app created. The agent cannot see anything else in the Drive. The sign-in is kept encrypted on this server and is never sent to the agent's computer or to Claude.</div>
+
+      {!d.connected && (
+        <div className="mt-3 rounded-xl border border-gray-200 p-3">
+          {!d.appReady && <div className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-900">First add your Google Cloud OAuth app under Company Settings, API settings (Client ID, Client Secret and redirect URI). It is the same app the Analytics and Search Console connections use.</div>}
+          <div className="text-[12px] font-medium text-gray-800">Before the first connection, once, in the Google Cloud project of your OAuth app:</div>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[11.5px] leading-5 text-gray-600">
+            <li>Under APIs and services, Library, enable <b>Google Drive API</b>.</li>
+            <li>Under the OAuth consent screen, Data access, add the scope <code className="rounded bg-gray-100 px-1">.../auth/drive.file</code>.</li>
+            <li>Nothing changes for the redirect address: it is the one already entered{d.redirectUri ? <> (<span className="break-all">{d.redirectUri}</span>)</> : ""}.</li>
+          </ol>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <Btn accent={accent} disabled={busy || !d.appReady || waiting} onClick={connect}>{waiting ? "Waiting for Google…" : "Connect Google account"}</Btn>
+            {waiting && <span className="text-[11.5px] text-gray-500">Sign in and allow the Drive permission in the window that opened. This screen updates by itself.</span>}
+            {msg && <span className="text-[12px] text-amber-800" role="status">{msg}</span>}
+          </div>
+        </div>
+      )}
+
+      {d.connected && (
+        <div className="mt-3 rounded-xl border border-gray-200 p-3 text-[12.5px] text-gray-800">
+          <div>Connected as <b className="break-all">{d.email || "a Google account"}</b>{d.by ? <span className="text-[11.5px] text-gray-500"> · by {d.by}{d.at ? " " + relTime(d.at) : ""}</span> : null}</div>
+          <div className="mt-0.5 text-[11.5px] text-gray-500">In that Drive the agent keeps one folder, "SERP Squad AI agent", with a folder per project inside it. You can move or rename these folders in Drive; the agent keeps finding them.{d.stored ? ` ${d.stored} file${d.stored === 1 ? "" : "s"} stored so far${d.lastOkAt ? ", the last " + relTime(d.lastOkAt) : ""}.` : ""}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {d.root?.link && <a className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-[12px] font-medium text-gray-700 hover:border-gray-300" href={d.root.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={12} /> Open the agent's folder in Drive</a>}
+            <Btn ghost disabled={busy || test?.running} onClick={runTest}><RefreshCw size={13} /> {test?.running ? "Testing…" : "Test"}</Btn>
+            <Btn ghost danger disabled={busy} onClick={disconnect}>Disconnect</Btn>
+          </div>
+          {test && !test.running && <div className={`mt-2 rounded-lg px-3 py-2 text-[12px] ${test.ok ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`} role="status">{test.detail}</div>}
+          {d.lastError && <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-900" role="status">The last attempt to store something did not work ({relTime(d.lastError.at)}): {d.lastError.text}</div>}
+        </div>
+      )}
+
+      <div className="mt-3 rounded-xl border border-gray-200 px-3 py-1">
+        <div className="border-b border-gray-100 py-2 text-[11px] font-bold uppercase tracking-wide text-gray-400">What is kept where</div>
+        <StoreRow title="Research notes" hint="The agent's own notes, page inventories, competitor notes and drafts for each project (text files)."><StoreWhere value={s.notes} onPick={(v) => set({ notes: v })} accent={accent} disabled={busy} connected={d.connected} /></StoreRow>
+        <StoreRow title="Working documents" hint="What the agent makes for the team to open: keyword research, plans and audit tables, as Excel and Word files."><StoreWhere value={s.documents} onPick={(v) => set({ documents: v })} accent={accent} disabled={busy} connected={d.connected} /></StoreRow>
+        <StoreRow title="Task reports" hint="The CRM always keeps every report. With this on, each finished task's report is also saved as a Google document in the project's folder."><label className="flex items-center gap-2 text-[12px] text-gray-700"><Switch on={!!s.reports} label="Copy task reports to Google Drive" onChange={(v) => d.connected && set({ reports: v })} /> {s.reports ? "Copy to Drive" : "CRM only"}</label></StoreRow>
+        <StoreRow title="Screenshots kept as proof" hint="The CRM keeps them with the task for 120 days. With this on, a copy also goes to the project's folder in Drive, where it stays."><label className="flex items-center gap-2 text-[12px] text-gray-700"><Switch on={!!s.proof} label="Copy screenshots to Google Drive" onChange={(v) => d.connected && set({ proof: v })} /> {s.proof ? "Copy to Drive" : "CRM only"}</label></StoreRow>
+        <StoreRow title="A website's code, and pictures fetched for a task" hint="Always on the agent's computer. The code lives in its repository, and the pictures are only copies of what is in your media folders."><span className="text-[12px] text-gray-500">On the computer</span></StoreRow>
+      </div>
+      <div className="mt-2 text-[11.5px] leading-5 text-gray-500"><b>Google Drive</b> means Drive is the home: the computer fetches a file when the agent needs it and removes its copy when the task ends, once Drive has it. <b>Both</b> keeps the file on the computer and sends a copy to Drive after every save. Files made before you switched this on are sent the next time the agent's computer is idle or works on the project. A file over 8 MB stays on the computer. A folder you chose yourself for a project's working documents (Report tab) is never emptied.</div>
+    </Card>
+  );
+}
 /* Privacy: what the agent is not given, and what leaves the office at all */
 function PrivacyCard({ data, accent, act, busy }) {
   const p = { hideContacts: true, hideMoney: true, hideTeamChats: true, oneProject: false, basicWeb: false, confidential: "", ...(data.global.privacy || {}) };
@@ -3438,6 +3539,7 @@ function ApiSetupView({ data, accent, act, busy }) {
         <div className="mt-1 text-[11.5px] leading-5 text-gray-500">The agent reads a page as text. With this on it can also ask for a picture of the page when the text is not enough: a visual editor, a photo, a layout. A picture costs more tokens than a reading, so it is told to use it sparingly. No picture is ever taken of a page that asks for a sign-in, has a field for a password, a code or a key, or shows something that looks like one. The same rule holds for the screenshot the agent keeps as proof when a task that changed something ends.</div>
       </Card>
       <SeoDataCard data={data} accent={accent} act={act} busy={busy} />
+      <DriveStoreCard data={data} accent={accent} act={act} busy={busy} />
       <DriveCard data={data} accent={accent} act={act} busy={busy} />
 
       <Card className="p-4">

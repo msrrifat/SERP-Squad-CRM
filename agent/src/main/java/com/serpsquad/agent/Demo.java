@@ -618,6 +618,21 @@ final class Demo {
     private final Map<String, ObjectNode> demoOutput = new HashMap<>();
     private final Map<String, ObjectNode> demoLinks = new HashMap<>();
     private final Map<String, List<ObjectNode>> demoProposals = new HashMap<>();
+    private final ObjectNode demoStore = demoStoreStart();
+    private static ObjectNode demoStoreStart() {
+        ObjectNode o = Json.obj();
+        o.put("connected", false).put("email", "").put("by", "").put("at", 0L);
+        o.putObject("settings").put("notes", "local").put("documents", "local").put("reports", false).put("proof", false);
+        return o;
+    }
+    private ObjectNode demoStoreView() {
+        boolean on = demoStore.path("connected").asBoolean(false);
+        ObjectNode o = demoStore.deepCopy();
+        o.put("appReady", true).put("redirectUri", "https://app.serpsquad.com/api/oauth/google/callback").put("stored", on ? 38 : 0).put("lastOkAt", on ? System.currentTimeMillis() - 26 * 60000L : 0L).putNull("lastError");
+        if (on) o.putObject("root").put("link", "https://drive.google.com/drive/folders/1DemoFolderIdForTheAgentDemo00"); else o.putNull("root");
+        o.putArray("projects");
+        return o;
+    }
     private ObjectNode demoDrive = Json.obj().put("set", true).put("email", "agent-drive@northgate-agency.iam.gserviceaccount.com").put("cloudProject", "northgate-agency").put("updatedAt", System.currentTimeMillis() - 5 * 24 * 3600_000L).put("by", "You");
     private static final String[][] LINK_TYPES = {
         { "listings", "Business listings and citations", "Directory and map listings with the name, address and phone: general, local and trade directories.", "" },
@@ -1188,6 +1203,7 @@ final class Demo {
         sch.putNull("offNow");
         /* live SEO data (DataForSEO): the same fields the CRM reports, with made-up spend */
         o.set("drive", demoDrive.deepCopy());
+        o.set("driveStore", demoStoreView());
         ObjectNode seo = o.putObject("seoData");
         seo.put("enabled", global.path("seoData").asBoolean(false)).put("usdPerMonth", global.path("seoUsdPerMonth").asDouble(25)).put("login", true).put("testedAt", 0).put("testOk", false).put("requestsPerTask", 20);
         seo.set("own", dfsOwn.deepCopy());
@@ -1915,6 +1931,29 @@ final class Demo {
                 else playbookEdits.put(key, Json.obj().put("text", body.path("text").asText("")).put("updatedAt", System.currentTimeMillis()));
                 playbooksRev += 1;
                 return new Reply(200, overview());
+            }
+            case "drivestore": {
+                /* the demo's Google Drive storage: "connecting" needs no Google sign-in here, and nothing is stored anywhere */
+                String a = body.path("action").asText("");
+                if (a.equals("connect")) {
+                    demoStore.put("connected", true).put("email", "files@northgate-agency.example").put("by", "Office PC (agent's computer)").put("at", System.currentTimeMillis());
+                    log("settings", "Office PC (agent's computer) connected the Google account files@northgate-agency.example for the agent's files in Google Drive.", 0);
+                    ObjectNode out = Json.obj();
+                    out.put("ok", true).put("demo", true);
+                    return new Reply(200, out);
+                }
+                if (a.equals("disconnect")) { demoStore.put("connected", false).put("email", ""); ((ObjectNode) demoStore.get("settings")).put("notes", "local").put("documents", "local").put("reports", false).put("proof", false); return new Reply(200, overview()); }
+                if (a.equals("save")) {
+                    if (!demoStore.path("connected").asBoolean(false)) return bad(400, "Connect a Google account first.");
+                    ObjectNode st = (ObjectNode) demoStore.get("settings");
+                    JsonNode x = body.path("settings");
+                    for (String k : new String[] { "notes", "documents" }) if (x.hasNonNull(k) && java.util.Set.of("local", "drive", "both").contains(x.path(k).asText())) st.put(k, x.path(k).asText());
+                    for (String k : new String[] { "reports", "proof" }) if (x.path(k).isBoolean()) st.put(k, x.path(k).asBoolean());
+                    log("settings", "Office PC (agent's computer) changed where the agent's files are kept.", 0);
+                    return new Reply(200, overview());
+                }
+                if (a.equals("test")) { ObjectNode out = Json.obj(); out.put("ok", true); out.putObject("test").put("ok", demoStore.path("connected").asBoolean(false)).put("detail", demoStore.path("connected").asBoolean(false) ? "Demo: Google Drive of files@northgate-agency.example can be written to, 11.4 GB free. The agent's folder is \"SERP Squad AI agent\"." : "No Google account is connected."); return new Reply(200, out); }
+                return bad(400, "Unknown action.");
             }
             case "credentials": {
                 String a = body.path("action").asText("");

@@ -491,7 +491,7 @@ final class Worker {
             b = browserFor(task);
             taskBrowser = b;
             tools = new ToolBox(task, crm, store, b, cfg.dataDir().resolve("screenshots"));
-            tools.local = new LocalTools(cfg, task, vault);
+            tools.local = new LocalTools(cfg, task, vault, crm);
             if (task.path("seoTools").size() > 0 || task.path("browser").path("signIn").asBoolean(false)) tools.sites = toolSites(task);
             TaskRunner runner = new TaskRunner(claude(task.path("claudeApiKey").asText("")), crm, store, task, tools, watcher);
             runner.checkpoint = new Checkpoint(cfg.dataDir(), task.path("id").asText("task"));
@@ -519,6 +519,7 @@ final class Worker {
             taskBrowser = null;
             for (Browser t : toolBrowsers) { try { t.close(); } catch (Throwable ignored) { /* closed with the program at the latest */ } }
             toolBrowsers.clear();
+            if (tools != null && tools.local != null) tools.local.finish();      // the project's files go to Google Drive where the company keeps them there
             if (stalled) { outcome[0] = "failed"; outcome[1] = "The run stood still for too long and was ended."; }
             remember(cur, outcome[0], outcome[1]);
             current = null;
@@ -621,6 +622,35 @@ final class Worker {
         updateDetail = busy ? "A task is running. The check happens as soon as it has finished." : "Asking the CRM for the newest version, playbooks and tools.";
         updateCheckedAt = System.currentTimeMillis();
         poke();
+    }
+
+    private String storeModesSeen = "";
+    private long storeCaughtUpAt = 0;
+
+    /**
+     * Between tasks: bring the files of every project on this computer to
+     * Google Drive where the company keeps them there. It runs when that
+     * setting changed and then every six hours, so files from before Drive
+     * was connected get there without waiting for each project's next task.
+     */
+    private void storeCatchUp(JsonNode modes) {
+        String now = modes.path("notes").asText("local") + "/" + modes.path("documents").asText("local");
+        if (now.equals("local/local")) { storeModesSeen = now; return; }
+        if (now.equals(storeModesSeen) && System.currentTimeMillis() - storeCaughtUpAt < 6 * 3600000L) return;
+        storeModesSeen = now;
+        storeCaughtUpAt = System.currentTimeMillis();
+        Path work = cfg.home.resolve("work");
+        if (!Files.isDirectory(work)) return;
+        int sent = 0;
+        try (java.util.stream.Stream<Path> dirs = Files.list(work)) {
+            for (Path dir : (Iterable<Path>) dirs::iterator) {
+                if (!Files.isDirectory(dir) || Thread.currentThread().isInterrupted()) continue;
+                try { sent += LocalTools.catchUpProject(crm, dir, dir.getFileName().toString(), modes); } catch (Throwable e) { Log.warn("Files of " + dir.getFileName() + " could not be brought to Google Drive: " + e.getMessage()); }
+            }
+        } catch (Exception e) {
+            Log.warn("The working folders could not be looked through for Google Drive: " + e.getMessage());
+        }
+        if (sent > 0) Log.info("Brought " + sent + " file" + (sent == 1 ? "" : "s") + " of this computer's projects to Google Drive.");
     }
 
     /** A new key or a "try again" clears the ten-minute wait. */
@@ -874,6 +904,8 @@ final class Worker {
                         if (c.path("playbooksRev").asLong(store.rev()) != store.rev()) sync("playbooks changed");
                         runTask(c.path("task"));
                         sleepMs = 3000;     // look for the next task straight away
+                    } else {
+                        storeCatchUp(h.path("store"));      // nothing to do: a good moment to bring files to Google Drive
                     }
                 }
             } catch (CrmClient.CrmException e) {

@@ -103,6 +103,19 @@ Rules the server enforces:
   counted at $0.004 an address; answers are written back as `index: { status, checkedAt, source, by,
   reason }` through `updateProjectOptimization`, and `keepNewerIndex` in src/lib/mergestate.js keeps them
   on a merge). Task type `index_watch`. Test hook: `AGENTOPS_GOOGLE_TEST_FILE` (stand-ins for all three).
+- Google Drive as the home of the agent's own files (since 7 Dec 2026): a person's Google account connected
+  through the company's Google OAuth app (API settings) with the `drive.file` permission only. Team endpoint
+  `drivestore` (`connect` returns Google's sign-in address, `disconnect`, `save` the choice per kind of
+  data, `test`); Google sends the browser back to the existing `/api/oauth/google/callback`, and a state
+  that starts with `agd_` is handed to `agentOpsDriveCallback`. The lasting sign-in is kept in
+  `secrets.json` as `googleUser` (encrypted, never returned, never sent to a device or to Claude).
+  `config.global.driveStore` = `{ notes, documents: "local" | "drive" | "both", reports, proof: boolean }`.
+  `drivestore.json` remembers the ids of the folders ("SERP Squad AI agent" / "<client> - <project>" /
+  Research notes, Working documents, Task reports, Screenshots) and of every stored file, so a file is
+  replaced, never duplicated, and a folder deleted in Drive is made again. Device endpoint `agent/store`
+  (`put`, `get`, `list`; 8 MB per file, request cap 12 MB for that one address). Reports are copied as a
+  Google document when a task is done, screenshots when they arrive. Test hooks: `AGENTOPS_GOAUTH_TEST`
+  (the OAuth app as JSON), `AGENTOPS_GTOKEN_URL`, `AGENTOPS_GDRIVE_BASE`, `AGENTOPS_GREVOKE_URL`.
 - Google Drive through a service account (server/gdrive.js: a signed JWT exchanged for a token, then Drive
   API v3; no SDK). The key file is pasted under AI agent, API setup, checked with Google, and kept in
   `secrets.json` as `google` (encrypted like the Claude keys, never returned, never sent to a device or to

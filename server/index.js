@@ -36,7 +36,7 @@ import { mergeChatDocs, mergeMsgList, mergeReadMap } from "../src/lib/chatmerge.
 import { keepPmDoc } from "../src/lib/pmguard.js";
 import { addDays as gscAddDays, buildPeriods as gscBuildPeriods, foldTotals as gscFoldTotals, gscEarliest, gscGroupFor, gscRange, makeFold as gscMakeFold, periodIndexOf as gscPeriodIndexOf, shapeRows as gscShapeRows } from "../src/lib/gscranks.js";
 import { compactPerformanceEntry } from "../src/lib/geosnap.js";
-import { initAgentOps, agentOpsGet, agentOpsPost, agentOpsUpload } from "./agentops.js";
+import { initAgentOps, agentOpsGet, agentOpsPost, agentOpsDriveCallback, agentOpsUpload } from "./agentops.js";
 
 const PORT = process.env.PORT || 8787;
 const DFS_BASE = process.env.DFS_BASE || "https://api.dataforseo.com/v3"; // override for offline tests
@@ -6419,6 +6419,8 @@ initAgentOps({ sessionFromReq, readDocCached, gscQuery: handleGscQuery, gscInspe
   /* alerts from the agent go out through the agency's own email account (API settings, Email SMTP) */
   mailReady: () => { const m = storedSmtp(); return !!(m?.host && m.user); },
   mail: (to, subject, text) => { const m = storedSmtp(); if (!m?.host || !m.user) throw new Error("No email account is set up."); return sendMail(m, to, subject, text); },
+  /* the company's Google Cloud OAuth app (API settings): the agent's Google Drive connection signs in through it */
+  googleOauthApp: () => { try { return loadState()?.company?.apis?.googleOauth?.values || null; } catch { return null; } },
   appUrl: APP_ORIGINS.find((x) => /^https:\/\//.test(x)) || "" });
 
 http.createServer(async (req, res) => {
@@ -6517,7 +6519,8 @@ http.createServer(async (req, res) => {
       return res.end(html);
     }
     if (req.method === "GET" && req.url.startsWith("/api/oauth/google/callback")) {
-      const html = await handleOAuthCallback(req.url);
+      /* the same address serves the AI agent's own Google Drive connection, told apart by the state it started with */
+      const html = /[?&]state=agd_[a-f0-9]+/.test(req.url) ? await agentOpsDriveCallback(req.url) : await handleOAuthCallback(req.url);
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...SEC_HEADERS });
       return res.end(html);
     }
@@ -6551,6 +6554,7 @@ http.createServer(async (req, res) => {
       const bodyCap = (req.url === "/api/state" || req.url === "/api/state/domains") ? 32e6
         : req.url === "/api/state/client" ? 8e6   // logos travel base64; chats + record ticks ride along
         : req.url === "/api/files" ? 9e6          // a 6 MB proof is ~8 MB as base64
+        : req.url === "/api/agentops/agent/store" ? 12e6   // a file of the agent on its way to Google Drive: 8 MB, as base64
         : 4e6;
       const chunks = [];
       let received = 0;

@@ -29,7 +29,8 @@ import { createHash, randomBytes, createCipheriv, createDecipheriv } from "node:
 import { gzipSync, gunzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { parseServiceAccount, forgetDriveToken, driveWho, driveList, driveMeta, driveDownload, driveExport, driveCreate, driveReplace, GOOGLE_DOC, GOOGLE_SHEET } from "./gdrive.js";
+import { parseServiceAccount, forgetDriveToken, driveWho, driveList, driveMeta, driveDownload, driveExport, driveCreate, driveReplace, GOOGLE_DOC, GOOGLE_SHEET,
+  userAuthUrl, userExchange, userRevoke, driveFolder, drivePut, driveTree, driveAbout } from "./gdrive.js";
 import { AREAS, CATALOG, CATALOG_BY_KEY, CHANNEL_CHECK_URL, CHANNEL_HOSTS, DEFAULT_PLAYBOOKS, MODELS, PRICES, REPORT_LABEL, SOCIAL_PLATFORMS, WORK_KINDS } from "./agentops-catalog.js";
 
 const DIR = new URL("./data/agentops/", import.meta.url);
@@ -77,10 +78,11 @@ let deps = { sessionFromReq: () => null, readDocCached: () => null, gscQuery: nu
 export function initAgentOps(d) { deps = { ...deps, ...d }; }
 
 /* ---------- storage: one small JSON file per collection ---------- */
-const FILES = { config: "config.json", devices: "devices.json", tasks: "tasks.json", usage: "usage.json", memory: "memory.json", changes: "changes.json", activity: "activity.json", releases: "releases.json", chats: "chats.json", directions: "directions.json", brand: "brand.json", lessons: "lessons.json", knowledge: "knowledge.json", roster: "projects.json", work: "work.json", alerts: "alerts.json", media: "media.json", visibility: "visibility.json", status: "status.json", ranking: "ranking.json", resources: "resources.json", repos: "repos.json", outputs: "outputs.json", links: "links.json" };
+const FILES = { config: "config.json", devices: "devices.json", tasks: "tasks.json", usage: "usage.json", memory: "memory.json", changes: "changes.json", activity: "activity.json", releases: "releases.json", chats: "chats.json", directions: "directions.json", brand: "brand.json", lessons: "lessons.json", knowledge: "knowledge.json", roster: "projects.json", work: "work.json", alerts: "alerts.json", media: "media.json", visibility: "visibility.json", status: "status.json", ranking: "ranking.json", resources: "resources.json", repos: "repos.json", outputs: "outputs.json", links: "links.json", drivestore: "drivestore.json" };
 const EMPTY = {
   config: () => ({ rev: 1, playbooksRev: 1, global: { enabled: true, paused: false, model: "claude-opus-5-5", effort: "medium", tokensPerMonth: 0, seoData: false, seoUsdPerMonth: 25, timeZone: "UTC", secondCheck: true, checkModel: "claude-sonnet-5-5", vision: true, crmRead: true, resume: true, seoTools: [] }, projects: {}, playbooks: {} }),
   devices: () => [], tasks: () => [], usage: () => ({}), memory: () => ({}), changes: () => ({}), activity: () => [], releases: () => ({ current: null, list: [] }), chats: () => ({}), directions: () => ({}), brand: () => ({}), lessons: () => ({}), knowledge: () => ({ docs: [] }), roster: () => ({ init: false, added: [], manual: [] }), work: () => ({ init: false, projects: {} }), alerts: () => ({ emailed: {}, acked: {}, sites: {}, marks: {}, lastEmailAt: 0 }), media: () => ({}), visibility: () => ({}), status: () => ({}), ranking: () => ({}), resources: () => ({}), repos: () => ({}), outputs: () => ({}), links: () => ({}),
+  drivestore: () => ({ rootId: "", projects: {}, files: {}, lastOkAt: 0, lastError: null, stored: 0 }),
 };
 const cache = {};
 const BACKUP_DIR = new URL("./data/agentops/backups/", import.meta.url);
@@ -240,9 +242,11 @@ function secrets() {
      it is locked like one that cannot be decrypted, so saving a key moves it aside instead of replacing it */
   if (unreadable) { secretsLocked = true; console.log("[agentops] secrets.json exists but could not be read; it is kept aside if a key is saved again"); }
   secretsCache = { claude: v?.claude?.key ? v.claude : null, projects: v?.projects && typeof v.projects === "object" ? v.projects : {}, dataforseo: v?.dataforseo?.login && v?.dataforseo?.password ? v.dataforseo : null,
-    google: v?.google?.clientEmail && v?.google?.privateKey ? v.google : null };
+    google: v?.google?.clientEmail && v?.google?.privateKey ? v.google : null,
+    /* a person's Google account connected for the agent's own files in Drive (the lasting sign-in, never returned) */
+    googleUser: v?.googleUser?.refreshToken ? v.googleUser : null };
   /* an older plain file is moved to the encrypted form the first time it is read */
-  if (raw && !raw.enc && (secretsCache.claude || secretsCache.dataforseo || secretsCache.google || Object.keys(secretsCache.projects).length) && master()) { try { saveSecrets(); } catch { /* stays plain */ } }
+  if (raw && !raw.enc && (secretsCache.claude || secretsCache.dataforseo || secretsCache.google || secretsCache.googleUser || Object.keys(secretsCache.projects).length) && master()) { try { saveSecrets(); } catch { /* stays plain */ } }
   return secretsCache;
 }
 function saveSecrets() {
@@ -410,7 +414,7 @@ const FORBIDDEN = [403, { error: "forbidden", detail: "Admin sign-in required." 
    an Admin turned it on. The AI model itself has no tool that reaches these
    endpoints, and the agent's browser refuses local addresses, so the agent
    cannot change its own limits or approve its own work. */
-const DEVICE_MAY = new Set(["overview", "config", "task/create", "task/action", "task/get", "playbook", "change", "project", "credentials", "direction", "brand", "knowledge", "roster", "report", "work", "seodata", "alerts", "media", "evidence", "visibility", "status", "ranking", "resources", "repo", "guide", "signin", "output", "links", "project/copy", "check", "lesson", "logos", "task/feedback", "chat/get", "chat/send", "chat/stop", "chat/clear", "chat/change"]);
+const DEVICE_MAY = new Set(["overview", "config", "task/create", "task/action", "task/get", "playbook", "change", "project", "credentials", "direction", "brand", "knowledge", "roster", "report", "work", "seodata", "alerts", "media", "evidence", "visibility", "status", "ranking", "resources", "repo", "guide", "signin", "output", "links", "project/copy", "check", "lesson", "logos", "task/feedback", "drivestore", "chat/get", "chat/send", "chat/stop", "chat/clear", "chat/change"]);
 function deviceManager(req, path) {
   const d = deviceOf(req);
   return d && d.canManage === true && DEVICE_MAY.has(path) ? { id: "device:" + d.id, name: `${d.name} (agent's computer)`, viaDevice: true } : null;
@@ -2510,6 +2514,7 @@ function agentEvidence(d, body) {
   writeFileSync(new URL(`${t.id}_${n}.jpg`, EVID_DIR), img.buf);
   list.push({ id: n, label: line(body.label || "Screenshot", 120), url: clip(body.url || "", 300), at: now(), bytes: img.buf.length });
   save("tasks");
+  storeProof(t, n, img.buf, list[list.length - 1].label);
   return [200, { ok: true, kept: true }];
 }
 function evidenceGet(body) {
@@ -3415,6 +3420,7 @@ function overview(admin) {
     knowledge: { docs: knowDocs().length, studied: knowDocs().filter((d) => d.digest).length },
     usageSummary: usageSummary(),
     attention: attention(), alerts: { ...alertCfg(), mailReady: mailReady(), recipients: alertRecipients().length, admins: adminEmails().length }, schedule: { timeZone: tzName(), workHours: workHours(), offNow: offHours(), localTime: (() => { const z = zoned(); return `${DAY_NAMES[z.dow]} ${String(z.h).padStart(2, "0")}:${String(z.min).padStart(2, "0")}`; })() },
+    driveStore: storeView(),
     drive: driveSa() ? { set: true, email: driveSa().clientEmail, cloudProject: driveSa().projectId || "", updatedAt: driveSa().updatedAt || null, by: driveSa().by || "" } : { set: false },
     seoData: { enabled: seoGlobal().enabled, usdPerMonth: seoGlobal().usdPerMonth, login: !!dfsCreds(""), own: dfsOwn(), balance: dfsBalanceView(), monthUsd: usd4(seoCompanyUsd()), monthCalls: seoCompanyCalls(), testedAt: cfg.global.seoTestedAt || 0, testOk: cfg.global.seoTestOk === true, requestsPerTask: SEO_REQUESTS_PER_TASK, apis: SEO_APIS },
     projects: projects.map((p) => {
@@ -3945,7 +3951,7 @@ function agentHello(d, body) {
      old behaviour and is caught by the longest-run limit instead. */
   const idle = body?.idleSeconds == null ? 0 : num(body.idleSeconds, 0, 864e2, 0);
   for (const t of load("tasks")) if (t.status === "running" && t.deviceId === d.id) t.heartbeatAt = Math.max(t.heartbeatAt || 0, now() - idle * 1000);
-  return [200, { ok: true, device: { id: d.id, name: d.name, canManage: d.canManage === true, paused: !!d.paused || !!cfg.global.paused || !cfg.global.enabled }, syncNow: syncNow && !body?.synced, driveApi: !!driveSa(), privacy: { basicWeb: privacyOf().basicWeb, hide: confidentialTerms() }, playbooksRev: cfg.playbooksRev, release: load("releases").current ? { version: load("releases").current.version, sha256: load("releases").current.sha256, size: load("releases").current.size, at: load("releases").current.at || 0, notes: load("releases").current.notes || "" } : null, pollSeconds: 60, serverTime: now(), keyOnServer: !!secrets().claude?.key, checks: pendingChecks(d), asks: pendingAsks(d) }];
+  return [200, { ok: true, device: { id: d.id, name: d.name, canManage: d.canManage === true, paused: !!d.paused || !!cfg.global.paused || !cfg.global.enabled }, syncNow: syncNow && !body?.synced, driveApi: !!driveSa(), store: storeForDevice(), privacy: { basicWeb: privacyOf().basicWeb, hide: confidentialTerms() }, playbooksRev: cfg.playbooksRev, release: load("releases").current ? { version: load("releases").current.version, sha256: load("releases").current.sha256, size: load("releases").current.size, at: load("releases").current.at || 0, notes: load("releases").current.notes || "" } : null, pollSeconds: 60, serverTime: now(), keyOnServer: !!secrets().claude?.key, checks: pendingChecks(d), asks: pendingAsks(d) }];
 }
 function agentClaim(d) {
   requeueStale();
@@ -3994,6 +4000,7 @@ function claimPayload(t, d) {
       approved: t.phase === "execute" ? { details: t.approval?.details || "", note: t.approval?.note || "", proposal: t.proposal || null } : null,
       ...(again ? { interrupted: "An earlier run of this approved change was cut off, so part of it may already be live. Before changing anything, open the page or profile and check what is already there. Do only what is still missing, never the same thing twice, and say in the report what you found already done." } : {}),
       keySource: t.keySource, ...(claudeKey ? { claudeApiKey: claudeKey } : {}),
+      store: storeForDevice(),
       vision: cfg.global.vision !== false, photos: t.projectId === AGENCY_PROJECT ? 0 : photosOf(t.projectId).length,
       directions: directionsFor(t.projectId),
       setup: setupLines(t.projectId, cat.area, cat.channel === "gbp", t.type),
@@ -4673,6 +4680,7 @@ function agentComplete(d, body) {
     t.status = "done"; t.finishedAt = now(); t.interrupted = false; t.result = { summary: clip(body.summary || "", 800), report: clip(body.report || "", 60000), findings, ...(cleanCheck(body.check) ? { check: cleanCheck(body.check), plan: clip(body.plan || "", 12000) } : {}) };
     if (t.result.check?.verdict === "pass" && !t.approval) logActivity("task", `"${t.title}" was carried out without a person's approval, after the second check passed its plan.`, { taskId: t.id, projectId: t.projectId });
     if (CATALOG_BY_KEY[t.type]?.report && t.projectId !== AGENCY_PROJECT) addWork(t.projectId, taskWork(t));
+    storeReport(t);
     logActivity("task", `${d.name} finished "${t.title}".`, { taskId: t.id, projectId: t.projectId });
   } else if (st === "released") {
     /* the device cannot call Claude (bad key, no credit, outage): the task goes
@@ -4986,6 +4994,255 @@ function chatGet(body) {
   });
 }
 
+/* ---------- Google Drive as the home of the agent's own files ----------
+   A person connects a Google account once (AI agent, API setup). Google is asked for one permission,
+   "drive.file": this server may create files and folders in that Drive and open what it created itself,
+   nothing else there. The lasting sign-in is kept in the encrypted secrets and never returned, never sent
+   to a device and never to Claude: the agent's computer hands its files to this server, which stores them.
+
+   What is kept where is a company setting, per kind of data:
+     notes      the agent's research notes and inventories      on the computer / in Drive / both
+     documents  working documents (Excel sheets, Word files)     on the computer / in Drive / both
+     reports    a copy of every finished task's report           a Google document in Drive, or not
+     proof      a copy of the screenshots kept with tasks        in Drive, or not
+   The copy of a website's code and the pictures fetched from media sources always stay on the computer.
+
+   In Drive: "SERP Squad AI agent" / "<client> - <project>" / Research notes, Working documents, Task
+   reports, Screenshots. Folder ids are remembered, so the folders can be renamed or moved in Drive. */
+const escHtml = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const STORE_ROOT = "SERP Squad AI agent";
+const STORE_CATS = { notes: "Research notes", documents: "Working documents", reports: "Task reports", proof: "Screenshots" };
+const STORE_FILE_MAX = 8 * 1024 * 1024;       // index.js lets a request to agent/store be 12 MB: a file travels as base64
+const STORE_MIME = { md: "text/markdown", txt: "text/plain", csv: "text/csv", tsv: "text/tab-separated-values", json: "application/json", html: "text/html", htm: "text/html", xml: "application/xml", yaml: "application/yaml", yml: "application/yaml",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png" };
+const pendingStore = new Map();                 // state -> { app, by, exp }
+const storeAcct = () => { const g = secrets().googleUser; return g?.refreshToken ? { refreshToken: g.refreshToken, clientId: g.clientId, clientSecret: g.clientSecret, email: g.email || "" } : null; };
+function storeSettings() {
+  const x = load("config").global.driveStore || {}, mode = (v) => (v === "drive" || v === "both" ? v : "local");
+  return { notes: mode(x.notes), documents: mode(x.documents), reports: x.reports === true, proof: x.proof === true };
+}
+/* what a device is told: where it keeps its notes and its working documents ("local" while nothing is connected) */
+function storeForDevice() {
+  const on = !!storeAcct(), s = storeSettings();
+  return { notes: on ? s.notes : "local", documents: on ? s.documents : "local" };
+}
+function oauthApp() {
+  if (process.env.AGENTOPS_GOAUTH_TEST) { try { return JSON.parse(process.env.AGENTOPS_GOAUTH_TEST); } catch { return null; } }      // tests only
+  const a = deps.googleOauthApp?.() || null;
+  return a?.clientId && a?.clientSecret && a?.redirectUri ? { clientId: String(a.clientId).trim(), clientSecret: String(a.clientSecret).trim(), redirectUri: String(a.redirectUri).trim() } : null;
+}
+const driveLink = (id) => (id ? `https://drive.google.com/drive/folders/${id}` : "");
+function storeView() {
+  const g = secrets().googleUser, st = load("drivestore"), s = storeSettings();
+  return { connected: !!g, email: g?.email || "", by: g?.by || "", at: g?.at || null, appReady: !!oauthApp(), redirectUri: oauthApp()?.redirectUri || "", settings: s,
+    root: st.rootId ? { link: driveLink(st.rootId) } : null,
+    projects: Object.entries(st.projects || {}).filter(([pid]) => projectOf(pid)).map(([pid, p]) => ({ id: pid, name: projectOf(pid).name, link: driveLink(p.id) })),
+    stored: st.stored || 0, lastOkAt: st.lastOkAt || 0, lastError: st.lastError && now() - st.lastError.at < 7 * 864e5 ? st.lastError : null };
+}
+const storeFail = (e, what) => {
+  const st = load("drivestore"), text = clip(`${what}: ${e?.message || e}`, 300);
+  /* said in the activity log once an hour at most, so a Drive that is full does not fill the log as well */
+  if (!st.lastError || st.lastError.text !== text || now() - st.lastError.at > 36e5) logActivity("settings", `Google Drive storage: ${text}`);
+  st.lastError = { at: now(), text };
+  save("drivestore");
+};
+const storeOk = (n = 1) => { const st = load("drivestore"); st.lastOkAt = now(); st.stored = (st.stored || 0) + n; st.lastError = null; save("drivestore"); };
+/* one thing at a time towards Drive: two saves arriving together would otherwise each make the same folder */
+let storeChain = Promise.resolve();
+const storeTurn = (fn) => { const run = storeChain.then(fn, fn); storeChain = run.catch(() => {}); return run; };
+const driveName = (v, n = 120) => String(v == null ? "" : v).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n).replace(/[. ]+$/, "");
+/* the id of a project's folder for one kind of data, with every folder above it made on the way */
+async function storeFolderOf(acct, pid, cat, dirs = []) {
+  const st = load("drivestore"), p = projectOf(pid);
+  if (!p) throw new Error("Unknown project.");
+  if (!st.rootId) { st.rootId = (await driveFolder(acct, STORE_ROOT, "root")).id; save("drivestore"); }
+  let pr = st.projects[pid];
+  if (!pr?.id) { pr = st.projects[pid] = { id: (await driveFolder(acct, driveName([p.client, p.name].filter(Boolean).join(" - ")) || pid, st.rootId)).id, dirs: {} }; save("drivestore"); }
+  pr.dirs ||= {};
+  let at = pr.id, key = "";
+  for (const name of [STORE_CATS[cat], ...dirs]) {
+    key += (key ? "/" : "") + name;
+    if (!pr.dirs[key]) { pr.dirs[key] = (await driveFolder(acct, name, at)).id; save("drivestore"); }
+    at = pr.dirs[key];
+  }
+  return at;
+}
+/* a folder that was deleted in Drive is forgotten here and made again at the next try */
+function storeForget(pid) {
+  const st = load("drivestore");
+  if (pid && st.projects[pid]) { delete st.projects[pid]; for (const k of Object.keys(st.files)) if (k.startsWith(pid + "|")) delete st.files[k]; }
+  else if (!pid) { st.rootId = ""; st.projects = {}; st.files = {}; }
+  save("drivestore");
+}
+const gone = (e) => e?.status === 404;
+/* a path the agent's computer names for a file: plain folder and file names, nothing that climbs or hides */
+function storePath(v) {
+  const parts = String(v || "").replace(/\\/g, "/").split("/").map((x) => x.trim()).filter(Boolean);
+  if (!parts.length || parts.length > 6) return null;
+  for (const x of parts) if (x === "." || x === ".." || x.length > 120 || /[\u0000-\u001f<>:"|?*]/.test(x) || /[. ]$/.test(x)) return null;
+  return parts;
+}
+/* store one file of a project (bytes as they are); the same path is replaced, never duplicated */
+async function storePut(pid, cat, parts, buffer) {
+  const acct = storeAcct();
+  if (!acct) throw new Error("No Google account is connected for the agent's files.");
+  const name = parts[parts.length - 1], key = `${pid}|${cat}|${parts.join("/")}`, mime = STORE_MIME[(name.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
+  return storeTurn(async () => {
+    for (let attempt = 0; ; attempt++) {
+      const st = load("drivestore");
+      try {
+        let out = null;
+        if (st.files[key]?.id) { try { out = await drivePut(acct, { id: st.files[key].id, mime, buffer }); } catch (e) { if (!gone(e)) throw e; delete st.files[key]; } }
+        if (!out) out = await drivePut(acct, { name, parent: await storeFolderOf(acct, pid, cat, parts.slice(0, -1)), mime, buffer });
+        const cur = load("drivestore");
+        cur.files[key] = { id: out.id, at: now(), size: buffer.length };
+        const keys = Object.keys(cur.files);
+        if (keys.length > 40000) for (const k of keys.slice(0, keys.length - 40000)) delete cur.files[k];
+        save("drivestore");
+        storeOk();
+        return out;
+      } catch (e) {
+        if (gone(e) && attempt === 0) { storeForget(pid); continue; }       // its folder was deleted in Drive: made again once
+        if (gone(e) && attempt === 1) { storeForget(""); continue; }        // …or the whole top folder was
+        throw e;
+      }
+    }
+  });
+}
+/* a finished task's report as a Google document, when the company keeps copies of reports in Drive */
+function storeReport(t) {
+  if (!storeAcct() || !storeSettings().reports || t.projectId === AGENCY_PROJECT || !t.result?.report) return;
+  const acct = storeAcct(), day = new Date(t.finishedAt || now()).toISOString().slice(0, 10), name = driveName(`${day} ${t.title}`, 140) || `${day} task report`;
+  const html = `<html><body><h1>${escHtml(t.title)}</h1><p><i>${escHtml(CATALOG_BY_KEY[t.type]?.label || t.type)} · ${escHtml(projectOf(t.projectId)?.name || "")} · ${day}</i></p>${t.result.summary ? `<p><b>${escHtml(t.result.summary)}</b></p>` : ""}${mdToHtml(String(t.result.report).slice(0, 200000), 2)}</body></html>`;
+  storeTurn(async () => {
+    try {
+      let parent;
+      try { parent = await storeFolderOf(acct, t.projectId, "reports"); } catch (e) { if (!gone(e)) throw e; storeForget(t.projectId); parent = await storeFolderOf(acct, t.projectId, "reports"); }
+      const out = await driveCreate(acct, { name, parent, target: GOOGLE_DOC, contentType: "text/html", content: html });
+      const x = load("tasks").find((y) => y.id === t.id);
+      if (x?.result) { x.result.driveLink = out.link || ""; save("tasks"); }
+      storeOk();
+    } catch (e) { storeFail(e, `the report of "${cut(t.title, 80)}" could not be copied to Drive`); }
+  });
+}
+/* a screenshot kept with a task, when the company keeps copies of those in Drive */
+function storeProof(t, n, buf, label) {
+  if (!storeAcct() || !storeSettings().proof || t.projectId === AGENCY_PROJECT) return;
+  const day = new Date().toISOString().slice(0, 10), name = driveName(`${day} ${t.title} - ${label || "screenshot"} ${n}`, 150) + ".jpg";
+  storePut(t.projectId, "proof", [name], buf).catch((e) => storeFail(e, "a screenshot could not be copied to Drive"));
+}
+/* the agent's computer keeps its notes and working documents in Drive through this: put, get, list */
+async function agentStore(d, body) {
+  const acct = storeAcct(), bad = (code, error, detail) => [code, { error, detail }];
+  if (!acct) return bad(400, "not_connected", "No Google account is connected for the agent's files (AI agent, API setup, Google Drive storage).");
+  const t = body.taskId ? myRunning(d, body.taskId) : null;
+  if (body.taskId && !t) return bad(409, "not_running", "This task is no longer assigned to this device.");
+  const pid = t ? t.projectId : String(body.projectId || "");
+  if (!pid || pid === AGENCY_PROJECT || !projectOf(pid) || !onAgentList(pid)) return bad(404, "not_found", "That project is not on the agent's list.");
+  const cat = body.category === "notes" || body.category === "documents" ? body.category : "";
+  if (!cat) return bad(400, "bad_request", "category is notes or documents.");
+  if (storeSettings()[cat] === "local") return bad(409, "kept_local", `${STORE_CATS[cat]} are kept on the agent's computer, not in Google Drive.`);
+  try {
+    if (body.action === "list") {
+      const st = load("drivestore"), top = st.projects[pid]?.dirs?.[STORE_CATS[cat]];
+      if (!top) return [200, { ok: true, entries: [] }];
+      try { const got = await driveTree(acct, top, 4, 500); return [200, { ok: true, entries: got.entries.map((e) => ({ path: e.path, size: e.size, modified: e.modified })), more: got.more }]; }
+      catch (e) { if (gone(e)) { storeForget(pid); return [200, { ok: true, entries: [] }]; } throw e; }
+    }
+    const parts = storePath(body.path);
+    if (!parts) return bad(400, "bad_request", "That is not a file path that can be kept in Drive.");
+    if (body.action === "put") {
+      const buf = Buffer.from(String(body.base64 || ""), "base64");
+      if (!buf.length && String(body.base64 || "").length) return bad(400, "bad_request", "The file did not arrive whole.");
+      if (buf.length > STORE_FILE_MAX) return bad(400, "too_large", `That file is larger than ${STORE_FILE_MAX / 1024 / 1024} MB, the most that is stored in Drive through the CRM. It stays on the agent's computer.`);
+      const out = await storePut(pid, cat, parts, buf);
+      if (t) t.heartbeatAt = now();
+      return [200, { ok: true, id: out.id, link: out.link || "", folder: driveLink(load("drivestore").projects[pid]?.id) }];
+    }
+    if (body.action === "get") {
+      const st = load("drivestore"), key = `${pid}|${cat}|${parts.join("/")}`;
+      let id = st.files[key]?.id || "";
+      if (!id) {
+        const top = st.projects[pid]?.dirs?.[STORE_CATS[cat]];
+        if (top) id = (await driveTree(acct, top, 4, 500)).entries.find((e) => e.path === parts.join("/") && !e.document)?.id || "";
+      }
+      if (!id) return bad(404, "not_found", "That file is not in the project's Drive folder.");
+      const meta = await driveMeta(acct, id);
+      if (meta.size > STORE_FILE_MAX) return bad(400, "too_large", "That file is too large to fetch through the CRM.");
+      const buf = await driveDownload(acct, id);
+      return [200, { ok: true, path: parts.join("/"), size: buf.length, base64: buf.toString("base64") }];
+    }
+    return bad(400, "bad_request", "Unknown action.");
+  } catch (e) {
+    storeFail(e, `${STORE_CATS[cat]} of ${projectOf(pid)?.name || pid}`);
+    return bad(e?.status === 404 ? 404 : 502, "drive_error", clip(e?.message || e, 300));
+  }
+}
+/* the settings screen: connect, disconnect, what is kept where, test */
+async function storeEdit(admin, body) {
+  const bad = (detail) => [400, { error: "bad_request", detail }];
+  if (body.action === "connect") {
+    const app = oauthApp();
+    if (!app) return [400, { error: "not_configured", detail: "Add your Google Cloud OAuth app first (Company Settings, API settings: Client ID, Client Secret and redirect URI). It is the same app the Analytics and Search Console connections use." }];
+    for (const [k, v] of pendingStore) if (now() > v.exp) pendingStore.delete(k);
+    const state = "agd_" + randomBytes(18).toString("hex");
+    pendingStore.set(state, { app, by: admin.name, exp: now() + 10 * 60e3 });
+    return [200, { ok: true, authUrl: userAuthUrl(app, state) }];
+  }
+  if (body.action === "disconnect") {
+    const g = secrets().googleUser;
+    if (g) { await userRevoke(g.refreshToken); forgetDriveToken(g.email); secrets().googleUser = null; saveSecrets(); storeForget(""); logActivity("settings", `${admin.name} disconnected the Google account ${g.email || ""} from the agent's file storage. The files already in that Drive stay there.`); }
+    return [200, overview(admin)];
+  }
+  if (body.action === "save") {
+    const cfg = load("config"), cur = storeSettings(), x = body.settings || {}, mode = (v, was) => (v === "local" || v === "drive" || v === "both" ? v : was);
+    const next = { notes: mode(x.notes, cur.notes), documents: mode(x.documents, cur.documents), reports: typeof x.reports === "boolean" ? x.reports : cur.reports, proof: typeof x.proof === "boolean" ? x.proof : cur.proof };
+    if (!storeAcct() && (next.notes !== "local" || next.documents !== "local" || next.reports || next.proof)) return bad("Connect a Google account first.");
+    cfg.global.driveStore = next;
+    cfg.rev = (cfg.rev || 0) + 1;
+    save("config");
+    const say = (v) => (v === "drive" ? "in Google Drive" : v === "both" ? "on the computer and in Google Drive" : "on the computer");
+    logActivity("settings", `${admin.name} set where the agent's files are kept: research notes ${say(next.notes)}, working documents ${say(next.documents)}, copies of task reports in Drive ${next.reports ? "on" : "off"}, copies of screenshots in Drive ${next.proof ? "on" : "off"}.`);
+    pokeDevices();
+    return [200, overview(admin)];
+  }
+  if (body.action === "test") {
+    const acct = storeAcct();
+    if (!acct) return [200, { ok: true, test: { ok: false, detail: "No Google account is connected." } }];
+    try {
+      const who = await driveAbout(acct);
+      const st = load("drivestore");
+      const root = await storeTurn(async () => { if (st.rootId) { try { await driveMeta(acct, st.rootId); return st.rootId; } catch (e) { if (!gone(e)) throw e; storeForget(""); } } const made = await driveFolder(acct, STORE_ROOT, "root"); const cur = load("drivestore"); cur.rootId = made.id; save("drivestore"); return made.id; });
+      const room = who.limit ? `, ${Math.max(0, Math.round((who.limit - who.used) / 1073741824 * 10) / 10)} GB free` : "";
+      storeOk(0);
+      return [200, { ok: true, test: { ok: true, detail: `Google Drive of ${who.email || acct.email} can be written to${room}. The agent's folder is "${STORE_ROOT}".`, link: driveLink(root) } }];
+    } catch (e) { return [200, { ok: true, test: { ok: false, detail: clip(e?.message || e, 300) } }]; }
+  }
+  return bad("Unknown action.");
+}
+/* Google sends the person's browser back here after the sign-in (the same address the other Google connections use) */
+export async function agentOpsDriveCallback(reqUrl) {
+  const u = new URL(reqUrl, "http://x"), state = u.searchParams.get("state") || "", code = u.searchParams.get("code") || "", gerr = u.searchParams.get("error") || "";
+  const page = (ok, title, msg) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHtml(title)}</title>
+<body style="font:15px/1.5 -apple-system,system-ui,sans-serif;color:#1F2937;max-width:440px;margin:60px auto;padding:0 20px;text-align:center">
+<h2 style="margin:8px 0">${escHtml(title)}</h2><p style="color:#6B7280">${escHtml(msg)}</p>
+<script>try{if(window.opener){window.opener.postMessage(${JSON.stringify({ agentDrive: ok ? "ok" : "error" })},"*");${ok ? "setTimeout(function(){window.close();},1500);" : ""}}}catch(e){}</script></body>`;
+  const pend = pendingStore.get(state);
+  pendingStore.delete(state);
+  if (gerr) return page(false, "Not connected", gerr === "access_denied" ? "The sign-in was cancelled on Google's screen. You can close this window and try again." : `Google answered: ${gerr}. You can close this window.`);
+  if (!pend || now() > pend.exp) return page(false, "This link has expired", "Start again from the AI agent's API setup: press Connect Google account.");
+  if (!code) return page(false, "Not connected", "Google sent no sign-in code back. Try again.");
+  try {
+    const got = await userExchange(pend.app, code);
+    const sec = secrets(), before = sec.googleUser;
+    if (before && before.email && got.email && before.email.toLowerCase() !== got.email.toLowerCase()) storeForget("");      // another account: its Drive has none of the old folders
+    sec.googleUser = { refreshToken: got.refreshToken, clientId: pend.app.clientId, clientSecret: pend.app.clientSecret, email: got.email, scope: got.scope, at: now(), by: pend.by };
+    saveSecrets();
+    logActivity("settings", `${pend.by} connected the Google account ${got.email || ""} for the agent's files in Google Drive.`);
+    return page(true, "Google Drive is connected", `Signed in as ${got.email || "your Google account"}. The agent can now keep its files in a folder of its own in that Drive. You can close this window.`);
+  } catch (e) { return page(false, "Not connected", clip(e?.message || e, 300)); }
+}
+
 /* ---------- routing ---------- */
 export async function agentOpsPost(req, body) {
   const path = req.url.split("?")[0].slice("/api/agentops/".length);
@@ -5011,6 +5268,7 @@ export async function agentOpsPost(req, body) {
       case "agent/board": return agentBoard(d);
       case "agent/media": return agentMedia(d, body || {});
       case "agent/drive": return agentDrive(d, body || {});
+      case "agent/store": return agentStore(d, body || {});
       case "agent/evidence": return agentEvidence(d, body || {});
       case "agent/chat/get": return chatGet(body || {});
       case "agent/chat/send": return chatSend({ name: `${d.name} (agent's computer)` }, body || {});
@@ -5054,6 +5312,7 @@ export async function agentOpsPost(req, body) {
     case "repo": return repoEdit(admin, body || {});
     case "signin": return signinEdit(admin, body || {});
     case "output": return outputEdit(admin, body || {});
+    case "drivestore": return storeEdit(admin, body || {});
     case "links": return linksEdit(admin, body || {});
     case "project/copy": return projectCopy(admin, body || {});
     case "ranking": return rankingEdit(admin, body || {});

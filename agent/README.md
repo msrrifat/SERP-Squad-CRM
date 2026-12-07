@@ -631,6 +631,27 @@ published through the CRM). A run that acted is never queued again by itself
 and gets no automatic second try; one that had not acted yet is retried as
 before.
 
+### The agent's files in Google Drive
+
+When a Google account is connected in the CRM (AI agent, API setup, Google
+Drive storage) the company chooses where two kinds of file made on this
+computer are kept: the research notes (`work/<project>/files`) and the working
+documents (the folder chosen for the project, or `work/<project>/documents`
+when none was chosen). `DriveStore.java` does it, and this computer never
+talks to Google or holds the Google sign-in: it hands a file to the CRM
+(`agent/store`), which stores it in Drive.
+
+- **Both**: the file stays here and a copy is sent after every save.
+- **Google Drive**: Drive is the home. A file is fetched when the agent asks
+  for it, sent back after every save, and the copy here is removed when the
+  task ends, but only when Drive is known to hold it exactly as it is here
+  (`drive-sync.json` beside the files records size and time of what was
+  sent). A folder the manager chose for working documents is never emptied.
+- Files from before the setting was switched on, and files that could not be
+  sent, go at the end of the next task for the project and whenever the
+  computer has nothing to do (at a change of the setting, then every six
+  hours). Files over 8 MB stay here.
+
 ### Carrying on after a power cut or a restart
 
 While a task runs, the program keeps where it stands in `data/checkpoints/`:
