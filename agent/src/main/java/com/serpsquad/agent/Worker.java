@@ -60,7 +60,8 @@ final class Worker {
     private volatile boolean keyOnServer = false;
     private volatile boolean canManage = false;
     private volatile long crmRev = 0;
-    private volatile String published = "";
+    private volatile String published = "", publishedNotes = "";      // the newest version the CRM offers, and what its release says changed
+    private volatile long publishedAt = 0;
     private volatile ObjectNode current = null;
     private volatile String chatting = "";
     private volatile ObjectNode boardCache = null;
@@ -150,6 +151,8 @@ final class Worker {
         canManage = h.path("device").path("canManage").asBoolean(false);
         crmRev = h.path("playbooksRev").asLong(crmRev);
         published = h.path("release").path("version").asText("");
+        publishedAt = h.path("release").path("at").asLong(0);
+        publishedNotes = Json.clip(Redact.text(h.path("release").path("notes").asText("")), 300);
         return h;
     }
 
@@ -603,15 +606,19 @@ final class Worker {
     }
 
     /**
-     * "Sync for update" in the application: ask the CRM now whether a newer
-     * version is published and install it. While a task is running the check
-     * waits until the task has finished, so work is never cut off.
+     * "Check for update" in the application: ask the CRM now whether a newer
+     * version of the program is published and install it, and pull the
+     * playbooks, the tool list and the settings in the same go, so one press
+     * brings this computer up to date with everything that was pushed. While
+     * a task is running the check waits until the task has finished, so work
+     * is never cut off.
      */
     void requestUpdateCheck() {
         updateRequested = true;
+        syncRequested = true;
         boolean busy = state.startsWith("working");
         updateState = busy ? "waiting" : "checking";
-        updateDetail = busy ? "A task is running. The check happens as soon as it has finished." : "Asking the CRM for the newest version.";
+        updateDetail = busy ? "A task is running. The check happens as soon as it has finished." : "Asking the CRM for the newest version, playbooks and tools.";
         updateCheckedAt = System.currentTimeMillis();
         poke();
     }
@@ -724,7 +731,7 @@ final class Worker {
         sync.put("crmRev", crmRev);
         sync.put("lastSyncAt", lastSyncAt);
         ObjectNode up = s.putObject("update");
-        up.put("published", published);
+        up.put("published", published).put("publishedAt", publishedAt).put("notes", publishedNotes);
         up.put("skipped", updater.skipped());
         up.put("state", updateState).put("detail", updateDetail).put("checkedAt", updateCheckedAt);
         ObjectNode key = s.putObject("key");
@@ -804,6 +811,7 @@ final class Worker {
                 }
                 sleepMs = Math.max(15, h.path("pollSeconds").asLong(60)) * 1000;
                 boolean askedForUpdate = updateRequested;
+                String newest = null;
                 updateRequested = false;
                 if (askedForUpdate) updater.forget();
                 Drive.viaCrm(h.path("driveApi").asBoolean(false) ? crm : null);
@@ -816,8 +824,8 @@ final class Worker {
                 JsonNode rel = h.path("release");
                 String offered = rel.path("version").asText("");
                 if (rel.isObject() && Updater.compare(offered, version) > 0 && offered.equals(updater.skipped())) {
-                    /* refused earlier on this computer: not tried again until someone presses Sync for update */
-                    if (!"failed".equals(updateState)) { updateState = "failed"; updateDetail = "Version " + offered + " could not start on this computer earlier, so it is not installed by itself. Press Sync for update to try it once more."; updateCheckedAt = System.currentTimeMillis(); }
+                    /* refused earlier on this computer: not tried again until someone presses Check for update */
+                    if (!"failed".equals(updateState)) { updateState = "failed"; updateDetail = "Version " + offered + " could not start on this computer earlier, so it is not installed by itself. Press Check for update to try it once more."; updateCheckedAt = System.currentTimeMillis(); }
                 } else if (rel.isObject() && Updater.compare(offered, version) > 0) {
                     updateState = "installing"; updateDetail = "Downloading version " + offered + " and checking it."; updateCheckedAt = System.currentTimeMillis();
                     if (updater.stage(rel, version)) {
@@ -828,14 +836,19 @@ final class Worker {
                     }
                     updateState = "failed"; updateDetail = updater.problem();
                 } else if (askedForUpdate) {
-                    updateState = "current"; updateCheckedAt = System.currentTimeMillis();
-                    updateDetail = offered.isEmpty() ? "No version of the agent has been published in the CRM yet. This is version " + version + "." : "This is the newest version (" + version + ").";
+                    /* said once the playbooks have been pulled as well (below), so the answer covers both halves of the check */
+                    newest = offered.isEmpty() ? "No version of the agent has been published in the CRM yet. This is version " + version + "." : "This is the newest version (" + version + ").";
                 }
                 boolean stale = store.rev() != h.path("playbooksRev").asLong(0);
                 boolean asked = h.path("syncNow").asBoolean(false) || syncRequested;
                 if (stale || asked || System.currentTimeMillis() - lastSyncAt > DAILY_SYNC_MS) {
                     syncRequested = false;
                     sync(h.path("syncNow").asBoolean(false) ? "sync requested in the CRM" : asked ? "sync requested on this computer" : stale ? "playbooks changed" : lastSyncAt == 0 ? "start-up sync" : "daily sync");
+                }
+                if (newest != null) {
+                    updateDetail = newest + (store.rev() == h.path("playbooksRev").asLong(0) ? " Playbooks, tools and settings are in sync with the CRM (revision " + store.rev() + ")." : " The playbooks could not be synced just now; they are tried again at the next check-in.");
+                    updateCheckedAt = System.currentTimeMillis();
+                    updateState = "current";
                 }
                 deliverKept();
                 if (h.path("checks").size() > 0) runChecks(h.path("checks"));

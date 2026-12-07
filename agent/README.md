@@ -691,11 +691,14 @@ accepted from the same computer, as long as nobody started the task again.
   3. Every computer is told at once. Between tasks it downloads the jar,
      checks size and SHA-256, runs its self-test, and restarts into it. The
      old jar is kept as `serpsquad-agent-prev.jar`.
-  4. **Sync for update**, under Settings in the application, does step 3
+  4. **Check for update**, under Settings in the application, does step 3
      right now and says what it found: newest version already, installing,
-     or why a version was not installed.
+     or why a version was not installed. The same press pulls the playbooks,
+     the tool list and the settings, and the card shows the installed
+     version, the newest one in the CRM (when it was published and the title
+     of the change it came from), and when this computer last checked.
   A version that fails its self-test, or that cannot start, is not installed
-  again by itself on that computer; Sync for update tries it once more. The
+  again by itself on that computer; Check for update tries it once more. The
   application window reloads by itself when the new version is running.
 
 The restart works however the agent was started: under `run.bat` / `run.sh`

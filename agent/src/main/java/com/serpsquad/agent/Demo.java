@@ -91,8 +91,19 @@ final class Demo {
         { "c3", "Lakeside Family Law", "Lakeside Law LLP", "#BE123C", "lakesidefamilylaw.example" } };
     private final Map<String, ObjectNode> checks = new HashMap<>();      // "pid|key" -> { state, at, requestedAt }
 
+    /* the demo's own "Check for update": a made-up newer version that is found, checked and installed in ten seconds */
+    private long updAskedAt = 0;
+    private boolean updInstalled = false;
+    private final String nextVersion;
+    private static String bump(String v) {
+        String[] p = v.trim().split("\\.");
+        try { return p[0] + "." + (p.length > 1 ? p[1] : "0") + "." + (Integer.parseInt(p.length > 2 ? p[2].replaceAll("[^0-9]", "") : "0") + 1); } catch (Exception e) { return v + ".1"; }
+    }
+    synchronized void checkUpdate() { if (updAskedAt == 0 || System.currentTimeMillis() - updAskedAt > 10500) updAskedAt = System.currentTimeMillis(); }
+
     Demo(String version) {
         this.version = version;
+        this.nextVersion = bump(version);
         JsonNode c = Json.obj();
         try (InputStream in = Demo.class.getResourceAsStream("/catalog.json")) {
             if (in != null) c = Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
@@ -497,7 +508,12 @@ final class Demo {
         int shown = (int) Math.min(steps.length, pos[1] / STEP_MS + 1);
         boolean working = runningProject(pos) >= 0;
         ObjectNode s = Json.obj();
-        s.put("version", version).put("preview", true).put("configured", true).put("serverUrl", "https://app.serpsquad.com").put("tokenLast4", "9c41").put("connected", true).put("deviceName", "Office PC");
+        /* where the demo's update stands: asked, then checking (2.5 s), downloading and testing (4.5 s), restarting (3 s), installed */
+        long since = updAskedAt == 0 ? -1 : now - updAskedAt;
+        boolean wasInstalled = updInstalled;
+        if (since >= 10000) updInstalled = true;
+        String shownVersion = updInstalled ? nextVersion : version;
+        s.put("version", shownVersion).put("preview", true).put("configured", true).put("serverUrl", "https://app.serpsquad.com").put("tokenLast4", "9c41").put("connected", true).put("deviceName", "Office PC");
         s.put("lastCheckIn", now - (now / 1000 % 55) * 1000).put("lastError", "").put("manage", true);
         s.put("state", paused() ? "paused" : working ? "working" : "idle").put("stateDetail", paused() ? "Paused on this computer." : "").put("blockedUntil", 0).put("pausedLocal", paused()).put("pausedCrm", false);
         if (working) {
@@ -511,7 +527,18 @@ final class Demo {
         }
         s.putObject("chat").put("answering", "").put("lastAt", now - 7 * MIN);
         s.putObject("sync").put("rev", playbooksRev).put("crmRev", playbooksRev).put("lastSyncAt", now - 3 * HOUR);
-        s.putObject("update").put("published", version).put("skipped", "");
+        ObjectNode up = s.putObject("update");
+        up.put("published", nextVersion).put("publishedAt", startedAt - 40 * MIN).put("notes", "AI agent: a change is never made twice by itself, tighter sign-in and browser guards").put("skipped", "");
+        if (since >= 0) {
+            boolean second = wasInstalled && since < 10000;        // pressed again after the update: only a check
+            String st = second ? (since < 2500 ? "checking" : "current") : since < 2500 ? "checking" : since < 7000 ? "installing" : since < 10000 ? "restarting" : "current";
+            up.put("state", st).put("checkedAt", updAskedAt).put("detail",
+                st.equals("checking") ? "Asking the CRM for the newest version, playbooks and tools."
+                : st.equals("installing") ? "Downloading version " + nextVersion + " and checking it."
+                : st.equals("restarting") ? "Version " + nextVersion + " is ready. Restarting to install it."
+                : second || wasInstalled ? "This is the newest version (" + nextVersion + "). Playbooks, tools and settings are in sync with the CRM (revision " + playbooksRev + ")."
+                : "Version " + nextVersion + " is installed and running. Playbooks, tools and settings are in sync with the CRM (revision " + playbooksRev + "). This is the demo: nothing was downloaded.");
+        }
         s.putObject("key").put("local", false).put("localLast4", "").put("crm", companyKey.path("set").asBoolean(false));
         s.putObject("chrome").put("found", true).put("path", "").put("googleProfile", true);
         ArrayNode profs = s.putArray("profiles");

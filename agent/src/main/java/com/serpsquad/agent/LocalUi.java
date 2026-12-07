@@ -191,6 +191,7 @@ final class LocalUi {
             out.put("ok", true);
             if (preview) {
                 if ("pause".equals(name)) demo.setPaused(body.path("paused").asBoolean(false));
+                if ("update".equals(name)) demo.checkUpdate();
                 out.put("preview", true);
                 json(ex, 200, out);
                 return;

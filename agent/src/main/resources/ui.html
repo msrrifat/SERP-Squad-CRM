@@ -439,9 +439,9 @@
         <section class="card">
           <h2>This application</h2>
           <div id="appRows" style="margin-top:6px"></div>
-          <div class="btns" style="margin-top:12px"><button class="b" id="updBtn">Sync for update</button></div>
+          <div class="btns" style="margin-top:12px"><button class="b" id="updBtn">Check for update</button></div>
           <div class="msg" id="updMsg"></div>
-          <div class="hint" style="margin:6px 0 10px">New versions come from the CRM. The agent installs them by itself, between tasks; this button checks right now. The window reloads when the new version has started.</div>
+          <div class="hint" style="margin:6px 0 10px">How an update gets here: a change pushed to the code on GitHub is built there into a new version of this program and handed to the CRM, and this computer takes it from the CRM. It does so by itself between tasks; this button checks right now, and pulls the playbooks, tools and settings as well. A new version is checked (its size, its checksum and a test start) before it replaces this one, and the window reloads when it has started.</div>
           <div id="autoRow" style="display:flex;align-items:center;gap:10px;margin-top:12px"><button class="switch" id="autoSw" role="switch" aria-label="Start when the computer starts"></button><span style="font-size:13px">Start the agent when this computer starts</span></div>
           <div class="msg" id="appMsg"></div>
           <div class="hint" style="margin:6px 0 0">With this on, the agent comes back by itself after a power cut and carries on with the task it was in the middle of. The computer itself also has to switch on again when power returns (a setting in its BIOS, usually "Restore on AC power loss") and sign this user in without waiting for a password.</div>
@@ -476,7 +476,7 @@
   const PAGES = { overview: ["Overview", "What the agent is doing on this computer"], projects: ["Projects", "Chat, directions, token limits and working limits for each project"], tasks: ["Tasks", "Give the agent work, approve it, see what it found"], alerts: ["Alerts", "What needs a person, email alerts, time zone and working hours"], chat: ["Chat", "Talk to the agent about the whole agency, or about one project"], knowledge: ["Knowledge", "Documents the agent studies and applies to every project"], playbooks: ["Playbooks", "The instructions the agent follows for each kind of task"], keys: ["API keys", "The Claude keys the agent works with"], activity: ["Activity", "The agent's own log on this computer"], settings: ["Settings", "Connection, this computer's key, Chrome IDs"] };
   /* which of the management screens (the same ones the CRM shows) a sidebar entry opens */
   const MANAGE = { projects: "limits", tasks: "tasks", alerts: "alerts", chat: "chat", knowledge: "knowledge", playbooks: "playbooks", keys: "api" }, BACK = { limits: "projects", tasks: "tasks", alerts: "alerts", chat: "chat", knowledge: "knowledge", playbooks: "playbooks", api: "keys" };
-  let updAsked = 0;      // when "Sync for update" was last pressed in this window
+  let updAsked = 0;      // when "Check for update" was last pressed in this window
   let signSig = "";
   /* what this computer can do for the management screens: a real folder window for the Resources tab */
   const LOCAL = { chooseFolder: async () => { const r = await api("choose-folder", {}); return r.preview ? { path: "C:\\Clients\\Northgate Plumbing\\Photos" } : r; } };
@@ -575,11 +575,17 @@
       $("profiles").innerHTML = (s.chrome.found ? "" : '<div class="banner warn">Chrome was not found on this computer. Install Chrome, or set its location in config.json.</div>')
         + ((s.profiles || []).length ? s.profiles.map((p) => '<div class="row" style="align-items:center"><span style="color:var(--ink)"><code style="font:600 12px ui-monospace,Menlo,Consolas,monospace;background:var(--grey-bg);padding:2px 6px;border-radius:6px">' + esc(p.id) + "</code> " + esc(p.name) + (p.opened ? "" : ' <span class="chip warn">not signed in yet</span>') + '</span><span style="display:flex;gap:6px;flex:none"><button class="b" data-prof="open" data-id="' + esc(p.id) + '">Sign in</button><button class="b" data-prof="rename" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">Rename</button><button class="b danger" data-prof="remove" data-id="' + esc(p.id) + '">Remove</button></span></div>').join("") : '<div class="empty">No Chrome ID yet. Add one below.</div>');
     }
-    $("appRows").innerHTML = '<div class="row"><span>Version</span><span>' + esc(s.version) + '</span></div><div class="row"><span>Updates</span><span>' + esc(upd) + "</span></div>";
+    const uu = s.update || {}, newer = !!uu.published && uu.published !== s.version && uu.skipped !== uu.published;
+    $("appRows").innerHTML = '<div class="row"><span>Installed on this computer</span><span>version ' + esc(s.version) + '</span></div>'
+      + '<div class="row"><span>Newest in the CRM</span><span>' + (uu.published ? "version " + esc(uu.published) + (uu.publishedAt ? " · published " + esc(ago(uu.publishedAt, s.now)) : "") : "none published yet") + '</span></div>'
+      + (uu.published && uu.notes ? '<div class="row"><span>What it brings</span><span style="text-align:right;max-width:70%">' + esc(uu.notes) + '</span></div>' : "")
+      + '<div class="row"><span>Status</span><span>' + (newer ? '<span class="chip warn">update waiting</span> ' : "") + esc(upd) + '</span></div>'
+      + '<div class="row"><span>Playbooks and tools</span><span>' + (s.sync.rev ? "revision " + esc(s.sync.rev) + (s.sync.rev === s.sync.crmRev ? ", in sync" : ", update waiting") : "not synced yet") + '</span></div>'
+      + '<div class="row"><span>Last checked</span><span>' + esc(uu.checkedAt ? ago(uu.checkedAt, s.now) : s.connected ? ago(s.lastCheckIn, s.now) + " (by itself)" : "not connected") + "</span></div>";
     /* what the last check for a new version found, shown under the button for as long as it is news */
     const u = s.update || {}, busyUpd = ["checking", "installing", "restarting", "waiting"].includes(u.state);
     $("updBtn").disabled = busyUpd;
-    $("updBtn").textContent = busyUpd ? (u.state === "installing" ? "Installing…" : u.state === "restarting" ? "Restarting…" : u.state === "waiting" ? "Waiting for the task…" : "Checking…") : "Sync for update";
+    $("updBtn").textContent = busyUpd ? (u.state === "installing" ? "Installing…" : u.state === "restarting" ? "Restarting…" : u.state === "waiting" ? "Waiting for the task…" : "Checking…") : "Check for update";
     if (u.state && u.checkedAt && (busyUpd || updAsked || Date.now() - u.checkedAt < 10 * 60000)) say("updMsg", u.detail || "", u.state === "failed" ? "no" : "ok");
     const pc = s.computer || {}, gb = (mb) => mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + " GB" : mb + " MB";
     $("pcRows").innerHTML = '<div class="row"><span>Processor</span><span>' + esc(pc.cores || "?") + ' cores</span></div><div class="row"><span>Memory</span><span>' + (pc.memoryMb ? esc(gb(pc.memoryMb)) + ' in this computer, up to ' + esc(gb(pc.agentMemoryMb || 0)) + ' for the agent program (Chrome uses its own)' : "not known") + '</span></div><div class="row"><span>Free disk space</span><span>' + esc(pc.freeDiskGb == null ? "?" : pc.freeDiskGb) + ' GB</span></div><div class="row"><span>Working folder</span><span style="word-break:break-all;text-align:right">' + esc(pc.workDir || "") + "</span></div>"
@@ -812,7 +818,7 @@
   $("checkBtn").onclick = () => act("nowMsg", "poke", {}, "Asked the CRM for work.");
   $("retryBtn").onclick = () => act("nowMsg", "retry", {}, "Trying again.");
   $("syncBtn").onclick = () => act("connMsg", "sync", {}, "Sync started.");
-  $("updBtn").onclick = () => { if (last && last.preview) { say("updMsg", "This is the demo. The real application asks the CRM for a new version here and installs it.", "ok"); return; } updAsked = Date.now(); act("updMsg", "update", {}, "Checking for a new version…"); };
+  $("updBtn").onclick = () => { updAsked = Date.now(); act("updMsg", "update", {}, "Checking for a new version…"); };
   $("changeBtn").onclick = () => { changing = true; $("advBox").classList.remove("vhide"); $("cUrl").value = last ? last.serverUrl : ""; if (last) render(last); document.querySelector("main").scrollTop = 0; $("cTok").focus(); };
   $("advBtn").onclick = () => $("advBox").classList.toggle("vhide");
   $("cCancel").onclick = () => { changing = false; $("cTok").value = ""; say("cMsg", ""); if (last) render(last); };

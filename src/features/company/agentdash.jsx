@@ -2350,7 +2350,7 @@ function DevicesView({ data, accent, act, busy, reload, setErr }) {
 
       <Card className="p-4">
         <div className="text-[13.5px] font-semibold text-gray-900">Agent program</div>
-        <div className="text-[11.5px] text-gray-500">{data.release ? `Published: version ${data.release.version} (${(data.release.size / 1048576).toFixed(1)} MB, ${relTime(data.release.at)} by ${data.release.by})${data.release.notes ? `: ${data.release.notes}` : ""}. Devices download it, verify it and restart by themselves, between tasks; "Sync for update" in the application's Settings does it at once.` : "No version is published yet. Copy serpsquad-agent.jar to the computer by hand the first time."}</div>
+        <div className="text-[11.5px] text-gray-500">{data.release ? `Published: version ${data.release.version} (${(data.release.size / 1048576).toFixed(1)} MB, ${relTime(data.release.at)} by ${data.release.by})${data.release.notes ? `: ${data.release.notes}` : ""}. Devices download it, verify it and restart by themselves, between tasks; "Check for update" in the application's Settings does it at once.` : "No version is published yet. Copy serpsquad-agent.jar to the computer by hand the first time."}</div>
         <div className="mt-1 text-[11.5px] text-gray-500">A new version arrives here by itself whenever the agent's code changes on GitHub and the CRM is deployed. Uploading a file below is only for a version that was built by hand.</div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {data.release && <Btn ghost onClick={download}><Download size={13} /> Download serpsquad-agent.jar</Btn>}

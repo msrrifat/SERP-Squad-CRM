@@ -29,7 +29,7 @@ final class Updater {
     /** Why the last update attempt did not install (empty when it did, or when none was tried). */
     String problem() { return problem; }
 
-    /** "Sync for update" was pressed: a version that was refused before may be tried again. */
+    /** "Check for update" was pressed: a version that was refused before may be tried again. */
     void forget() { try { Files.deleteIfExists(skipFile()); } catch (Exception ignored) { /* tried again anyway */ } }
 
     Updater(Config cfg, CrmClient crm) { this.cfg = cfg; this.crm = crm; }
@@ -76,7 +76,7 @@ final class Updater {
     boolean stage(JsonNode release, String runningVersion) {
         String v = release.path("version").asText("");
         if (v.isEmpty() || compare(v, runningVersion) <= 0) return false;
-        if (v.equals(read(skipFile()))) { problem = "Version " + v + " could not start on this computer earlier and is not installed again by itself. Press Sync for update to try it once more."; return false; }
+        if (v.equals(read(skipFile()))) { problem = "Version " + v + " could not start on this computer earlier and is not installed again by itself. Press Check for update to try it once more."; return false; }
         problem = "";
         Path self = cfg.home.resolve("serpsquad-agent.jar");
         if (!Files.isRegularFile(self)) {

@@ -2029,7 +2029,7 @@ function attention() {
   for (const [k, h] of held) add("offline", "act", `held:${sha(k).slice(0, 16)}:${dayNo()}`, `${h.n} task${h.n === 1 ? " is" : "s are"} held for ${name(h.pid)}`, h.why, { projectId: h.pid, project: name(h.pid), at: h.at });
   const devs = load("devices").filter((d) => !d.revoked), waiting = tasks.filter((t) => t.status === "queued" || t.status === "approved").length;
   if (waiting && devs.length && !devs.some((d) => now() - (d.lastSeen || 0) < 15 * 60e3) && !offHours()) add("offline", "warn", `offline:${dayNo()}`, `${waiting} task${waiting === 1 ? " is" : "s are"} waiting and no agent computer has checked in for 15 minutes`, "Start the agent's application on its computer, or check that computer's connection.", {});
-  for (const d of devs) if (d.updateSkipped) add("offline", "warn", `update:${d.id}:${d.updateSkipped}`, `${d.name} could not install version ${d.updateSkipped}`, "Press Sync for update in the application on that computer to try once more.", {});
+  for (const d of devs) if (d.updateSkipped) add("offline", "warn", `update:${d.id}:${d.updateSkipped}`, `${d.name} could not install version ${d.updateSkipped}`, "Press Check for update in the application on that computer to try once more.", {});
   /* limits: 80% is a warning, reached means the project (or the company) has stopped */
   const m = monthKey();
   const level = (used, limit, key, what, who, extra) => { const pc = pctOf(used, limit); if (pc >= 100) add("limit", "act", `limit100:${key}:${m}`, `${who} reached its ${what}`, "The agent has stopped there until the limit is raised or the month ends.", extra); else if (pc >= 80) add("limit", "warn", `limit80:${key}:${m}`, `${who} has used ${pc}% of its ${what}`, "", extra); };
@@ -3844,7 +3844,7 @@ function directionEdit(admin, body) {
    (version, checksum, what changed) into data/agentops/incoming/. This picks
    it up: the file is checked against its checksum, and if its version is
    newer than the one devices are offered now it becomes the current release.
-   Devices are told at once and install it by themselves; "Sync for update" in
+   Devices are told at once and install it by themselves; "Check for update" in
    the agent application does the same on demand. Only the three newest
    program files are kept on disk. */
 const INCOMING = new URL("./data/agentops/incoming/", import.meta.url);
@@ -3945,7 +3945,7 @@ function agentHello(d, body) {
      old behaviour and is caught by the longest-run limit instead. */
   const idle = body?.idleSeconds == null ? 0 : num(body.idleSeconds, 0, 864e2, 0);
   for (const t of load("tasks")) if (t.status === "running" && t.deviceId === d.id) t.heartbeatAt = Math.max(t.heartbeatAt || 0, now() - idle * 1000);
-  return [200, { ok: true, device: { id: d.id, name: d.name, canManage: d.canManage === true, paused: !!d.paused || !!cfg.global.paused || !cfg.global.enabled }, syncNow: syncNow && !body?.synced, driveApi: !!driveSa(), privacy: { basicWeb: privacyOf().basicWeb, hide: confidentialTerms() }, playbooksRev: cfg.playbooksRev, release: load("releases").current ? { version: load("releases").current.version, sha256: load("releases").current.sha256, size: load("releases").current.size } : null, pollSeconds: 60, serverTime: now(), keyOnServer: !!secrets().claude?.key, checks: pendingChecks(d), asks: pendingAsks(d) }];
+  return [200, { ok: true, device: { id: d.id, name: d.name, canManage: d.canManage === true, paused: !!d.paused || !!cfg.global.paused || !cfg.global.enabled }, syncNow: syncNow && !body?.synced, driveApi: !!driveSa(), privacy: { basicWeb: privacyOf().basicWeb, hide: confidentialTerms() }, playbooksRev: cfg.playbooksRev, release: load("releases").current ? { version: load("releases").current.version, sha256: load("releases").current.sha256, size: load("releases").current.size, at: load("releases").current.at || 0, notes: load("releases").current.notes || "" } : null, pollSeconds: 60, serverTime: now(), keyOnServer: !!secrets().claude?.key, checks: pendingChecks(d), asks: pendingAsks(d) }];
 }
 function agentClaim(d) {
   requeueStale();
