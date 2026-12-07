@@ -174,12 +174,27 @@ final class LocalTools {
         String r = rel == null ? "" : rel.trim().replace('\\', '/');
         while (r.startsWith("/")) r = r.substring(1);
         if (r.indexOf('\0') >= 0 || r.matches("(?i)^[a-z]:.*")) throw new IOException("That is not a path inside the folder.");
+        /* Windows reads "name." and "name " as "name", and gives every long name a short one (GIT~1): a path
+           written that way is another spelling of a file the rules name, so no part of a path may look like it */
+        for (String part : r.split("/")) if (part.endsWith(".") && !part.equals(".") && !part.equals("..") || part.endsWith(" ") || part.matches(".*~[0-9]+.*") || part.contains(":")) throw new IOException("That is not a path inside the folder.");
         Path base = root.toAbsolutePath().normalize(), p = base.resolve(r).normalize();
         if (!p.startsWith(base)) throw new IOException("That path leaves the folder, which is not allowed.");
         Path existing = p;
         while (existing != null && !Files.exists(existing)) existing = existing.getParent();
         if (existing != null && Files.exists(base) && !existing.toRealPath().startsWith(base.toRealPath())) throw new IOException("That path leads out of the folder through a link, which is not allowed.");
         return p;
+    }
+
+    /** A file's place inside a folder as the disk has it (links followed, "a/../b" folded), with forward slashes: what the rules on file names are checked against a second time. */
+    private static String relative(Path root, Path file) {
+        try {
+            Path base = root.toRealPath(), at = file.toAbsolutePath().normalize(), tail = null;
+            while (at != null && !Files.exists(at)) { tail = tail == null ? at.getFileName() : at.getFileName().resolve(tail); at = at.getParent(); }
+            Path real = at == null ? file.toAbsolutePath().normalize() : (tail == null ? at.toRealPath() : at.toRealPath().resolve(tail));
+            return real.startsWith(base) ? base.relativize(real).toString().replace('\\', '/') : file.toString().replace('\\', '/');
+        } catch (IOException e) {
+            return file.toString().replace('\\', '/');
+        }
     }
 
     private static String size(long n) { return n < 1024 ? n + " B" : n < 1024 * 1024 ? (n / 1024) + " KB" : String.format("%.1f MB", n / 1048576.0); }
@@ -303,7 +318,10 @@ final class LocalTools {
         String tab = in.path("sheet_name").asText("");
         if (exists && append) {
             if (tab.isBlank()) tab = Office.sheetName(f);       // rows added to a sheet keep the tab's name
+            /* adding rows rewrites the file from its first tab as text: anything more than that would be lost */
+            if (Office.sheetCount(f) > 1) throw new IOException("\"" + rel + "\" has more than one tab, so rows cannot be added to it here without losing the other tabs. Save the new rows as a sheet of their own.");
             List<List<String>> have = Office.readSheet(f);
+            if (have.size() >= Office.READ_ROWS) throw new IOException("\"" + rel + "\" has " + Office.READ_ROWS + " rows or more, too many to add to here. Start a new sheet.");
             if (!have.isEmpty() && !rows.isEmpty() && have.get(0).equals(rows.get(0))) { rows.remove(0); added -= 1; }      // the same header sent again is not written twice
             have.addAll(rows);
             if (have.size() > 200000) throw new IOException("That sheet would pass 200,000 rows. Start a new one.");
@@ -478,6 +496,7 @@ final class LocalTools {
         Repo r = synced();
         if (Repo.neverTouched(path)) throw new IOException("That file holds keys or server settings. The agent does not read such files.");
         Path f = inside(r.dir(), path);
+        if (Repo.neverTouched(relative(r.dir(), f))) throw new IOException("That file holds keys or server settings. The agent does not read such files.");
         if (!Files.isRegularFile(f)) throw new IOException("There is no file \"" + Json.clip(path, 160) + "\" in the repository. See repo_files.");
         long n = Files.size(f);
         if (n > 2_000_000) throw new IOException("That file is " + size(n) + ", too large to read here.");
@@ -511,6 +530,7 @@ final class LocalTools {
         if (content.length() > WRITE_CAP) throw new IOException("That is too much for one file (" + content.length() + " characters; the limit is " + WRITE_CAP + ").");
         if (Redact.hasSecret(content)) throw new IOException("That content contains something that looks like a password or a key, so it is not written.");
         Path f = inside(r.dir(), p);
+        if (Repo.neverWritten(relative(r.dir(), f))) throw new IOException("The agent does not write that kind of file (keys, server settings, and what decides what is installed, built or deployed). If the task needs it, say so in the report: a developer has to do it.");
         boolean existed = Files.exists(f);
         if (existed && !Files.isRegularFile(f)) throw new IOException("That path is a folder.");
         Files.createDirectories(f.getParent());

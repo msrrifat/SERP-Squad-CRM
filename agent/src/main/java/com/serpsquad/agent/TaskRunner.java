@@ -398,6 +398,7 @@ final class TaskRunner {
                 wrappedUp = resume.path("wrappedUp").asBoolean(false);
                 lastText = resume.path("lastText").asText("");
                 firstTurn = Math.max(1, Math.min(MAX_TURNS, resume.path("turn").asInt(0) + 1));
+                if (resume.path("acted").asBoolean(false) || (resume.path("step").isObject() && tools.changeAllowed())) tools.setActed();      // a step was under way when the computer stopped
                 if (resume.path("cleared").asBoolean(false) && tools.checkedAuto()) {
                     tools.clearToAct();
                     clearedToAct = true;
@@ -532,7 +533,7 @@ final class TaskRunner {
         try {
             ObjectNode s = Json.obj();
             s.put("taskId", taskId).put("title", Json.clip(task.path("title").asText(""), 160)).put("phase", task.path("phase").asText("run")).put("turn", turn).put("open", open)
-                .put("continues", continues).put("wrappedUp", wrappedUp).put("lastText", Json.clip(lastText == null ? "" : lastText, 20000)).put("cleared", clearedToAct).put("clearedPlan", clearedPlan);
+                .put("continues", continues).put("wrappedUp", wrappedUp).put("lastText", Json.clip(lastText == null ? "" : lastText, 20000)).put("cleared", clearedToAct).put("clearedPlan", clearedPlan).put("acted", tools != null && tools.acted());
             if (check != null) s.set("check", check);
             s.set("history", ObjectMappers.jsonMapper().valueToTree(history));
             checkpoint.turn(s);
@@ -658,6 +659,7 @@ final class TaskRunner {
             clearedPlan = tools.approval.path("details").asText("");
             clearedToAct = true;
             tools.clearToAct();
+            event("cleared", "The second check passed the plan: from here this run may make the change.");      // the CRM stops treating the run as one that can simply be started again
             return new ToolBox.Outcome("The second check passed your plan. Carry out exactly this plan now, nothing more and nothing different. If the page does not match what the plan expects, stop and say so. Then call finish_task and state exactly what was changed.", false);
         }
         return new ToolBox.Outcome("fail".equals(verdict) ? "The second check did not pass this plan, so it goes to a person with the problems it found. Nothing may be changed in this run. Stop here." : "The second check could not be completed, so the plan goes to a person. Nothing may be changed in this run. Stop here.", false);
@@ -763,6 +765,7 @@ final class TaskRunner {
         b.put("summary", summary == null ? "" : summary);
         b.put("error", error == null ? "" : error);
         b.put("report", report == null ? "" : report);
+        if (tools != null) b.put("acted", tools.acted());      // may part of a change already be live?
         send(b);
         Log.info("  " + status + ": " + error);
         watcher.finished(status, error == null ? "" : error);

@@ -74,7 +74,8 @@ final class Checkpoint {
         try (Stream<Path> files = Files.list(dir)) {
             for (Path f : (Iterable<Path>) files::iterator) {
                 String name = f.getFileName().toString();
-                if (name.endsWith(".tmp")) { Files.deleteIfExists(f); continue; }
+                /* a leftover from a write the power cut short; a fresh one is a write in progress and is left alone */
+                if (name.endsWith(".tmp")) { try { if (System.currentTimeMillis() - Files.getLastModifiedTime(f).toMillis() > 60000) Files.deleteIfExists(f); } catch (Exception ignored) { /* gone already */ } continue; }
                 if (!name.endsWith(".json") || name.endsWith(".step.json")) continue;
                 JsonNode j = null;
                 try { j = Json.parse(Files.readString(f, StandardCharsets.UTF_8)); } catch (Exception ignored) { /* half written when the power went: the earlier turn is gone too */ }

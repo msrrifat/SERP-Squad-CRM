@@ -6565,8 +6565,10 @@ http.createServer(async (req, res) => {
          seconds in which a reload loses the change) lands in well under one */
       let bodyBuf = Buffer.concat(chunks);
       if (/\bgzip\b/i.test(String(req.headers["content-encoding"] || ""))) {
-        bodyBuf = gunzipSync(bodyBuf);
-        if (bodyBuf.length > 64e6) throw new Error("payload too large");
+        /* the limit is applied while unpacking: a few megabytes of zeros unpack to
+           gigabytes, and this runs before anyone is signed in */
+        try { bodyBuf = gunzipSync(bodyBuf, { maxOutputLength: 64e6 }); }
+        catch (e) { throw new Error(e?.code === "ERR_BUFFER_TOO_LARGE" ? "payload too large" : "bad gzip body"); }
       }
       const raw = bodyBuf.toString("utf8");
       /* deployed lead forms still submit natively when JavaScript is off — that

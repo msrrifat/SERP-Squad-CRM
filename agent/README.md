@@ -621,6 +621,16 @@ may already be live. It stops with that explanation and a person decides.
 **Run again** tells the agent to look at what is already live first and to do
 only what is missing. Tasks that only read or propose are simply run again.
 
+The same holds for a run that acts alone (after the second check passed its
+plan, or from its first step when the second check is off), and for a failure
+or a Claude outage in the middle of a change, not only for silence. The
+program tells the CRM two things for this: a `cleared` event when the second
+check lets the run act, and `acted` with every result (true once the run has
+pressed, typed, chosen or uploaded in its own window, delivered code, or
+published through the CRM). A run that acted is never queued again by itself
+and gets no automatic second try; one that had not acted yet is retried as
+before.
+
 ### Carrying on after a power cut or a restart
 
 While a task runs, the program keeps where it stands in `data/checkpoints/`:

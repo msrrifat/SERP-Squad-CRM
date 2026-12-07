@@ -150,6 +150,17 @@ final class Office {
         }
     }
 
+    static final int READ_ROWS = 50000;
+
+    /** How many tabs a workbook has. */
+    static int sheetCount(Path file) throws IOException {
+        int n = 0;
+        try (ZipFile z = new ZipFile(file.toFile())) {
+            for (java.util.Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements();) { String name = en.nextElement().getName(); if (name.startsWith("xl/worksheets/") && name.endsWith(".xml") && name.indexOf('/', "xl/worksheets/".length()) < 0) n++; }
+        }
+        return n;
+    }
+
     /** The first sheet of a workbook as rows of text, whoever saved it last (this program, Excel, Google Sheets). */
     static List<List<String>> readSheet(Path file) throws IOException {
         List<List<String>> rows = new ArrayList<>();
@@ -162,7 +173,7 @@ final class Office {
             Document sheet = xml(z, first);
             if (sheet == null) throw new IOException("That workbook has no sheet.");
             NodeList rs = sheet.getElementsByTagName("row");
-            for (int i = 0; i < rs.getLength() && rows.size() < 50000; i++) {
+            for (int i = 0; i < rs.getLength() && rows.size() < READ_ROWS; i++) {
                 List<String> row = new ArrayList<>();
                 NodeList cs = ((Element) rs.item(i)).getElementsByTagName("c");
                 for (int k = 0; k < cs.getLength(); k++) {

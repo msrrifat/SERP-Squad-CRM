@@ -111,7 +111,8 @@ final class Browser implements AutoCloseable {
     private static final java.util.Set<String> NEVER_HOSTS = java.util.Set.of("passwords.google.com", "myaccount.google.com", "mail.google.com", "drive.google.com", "docs.google.com", "contacts.google.com",
         "photos.google.com", "pay.google.com", "payments.google.com", "wallet.google.com", "takeout.google.com", "admin.google.com", "console.cloud.google.com", "console.developers.google.com", "ads.google.com", "chromewebstore.google.com");
     private static final java.util.regex.Pattern NEVER_PATH = java.util.regex.Pattern.compile(
-        "(?i)(/wp-admin/(users|user-new|user-edit|profile|options[-a-z]*|plugins|plugin-install|plugin-editor|theme-editor|themes|export|import|tools|site-health|update-core|update)\\.php"
+        "(?i)(/wp-admin/(users|user-new|user-edit|profile|options[-a-z]*|plugins|plugin-install|plugin-editor|theme-editor|themes|export|import|tools|site-health|update-core|update|authorize-application)\\.php"
+        + "|/wp-admin/(network|user)/"
         + "|(^|/)(settings?|psettings|mypreferences|preferences|security|passwords?|login_and_security|billing|payments?|api[-_]?keys?|tokens?|credentials|two[-_]?factor|2fa|recovery|apps_and_websites|application-passwords)(/|$))");
 
     /**
@@ -136,9 +137,9 @@ final class Browser implements AutoCloseable {
     static String wideRefusal(String url) {
         try {
             URI u = URI.create(url);
-            String h = u.getHost() == null ? "" : u.getHost().toLowerCase();
+            String h = hostOf(url);
             if (WIDE_NEVER_HOST.matcher(h).find()) return "That site holds mail, an account or money. The agent does not open it.";
-            String path = u.getRawPath() == null ? "" : u.getRawPath();
+            String path = plainPath(u.getRawPath());
             String query = u.getRawQuery() == null ? "" : u.getRawQuery();
             if (SIGN_UP_PATH.matcher(path).find() || SIGN_UP_QUERY.matcher(query).find()) return "That is a page for creating an account. The agent never creates accounts: ask a person for it with account_request and carry on with another site.";
             return null;
@@ -150,12 +151,23 @@ final class Browser implements AutoCloseable {
     static boolean sensitive(String url) {
         try {
             URI u = URI.create(url);
-            String h = u.getHost() == null ? "" : u.getHost().toLowerCase();
+            String h = hostOf(url);
             if (NEVER_HOSTS.contains(h) || h.startsWith("accountscenter.")) return true;
-            return NEVER_PATH.matcher(u.getRawPath() == null ? "" : u.getRawPath()).find();
+            return NEVER_PATH.matcher(plainPath(u.getRawPath())).find();
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * A path the way a web server reads it, so a page is recognised however
+     * its address is spelt: %XX decoded once, "//" folded into "/", ";params"
+     * dropped. /wp-admin//users.php and /wp-admin/%75sers.php are users.php.
+     */
+    static String plainPath(String rawPath) {
+        String p = rawPath == null ? "" : rawPath;
+        try { p = java.net.URLDecoder.decode(p.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8); } catch (Exception ignored) { /* a broken %XX: judged as written */ }
+        return p.replace('\\', '/').replaceAll(";[^/]*", "").replaceAll("/{2,}", "/");
     }
 
     // ---------- lifecycle ----------
@@ -206,6 +218,9 @@ final class Browser implements AutoCloseable {
             send("Page.enable", Json.obj());
             /* a page's "choose a file" is handed to the program instead of opening a window nobody can click */
             try { ObjectNode on = Json.obj(); on.put("enabled", true); send("Page.setInterceptFileChooserDialog", on); } catch (BrowserException ignored) { /* an older Chrome: a direct file field still works */ }
+            /* nothing a page offers is saved onto this computer */
+            try { ObjectNode no = Json.obj(); no.put("behavior", "deny"); send("Browser.setDownloadBehavior", no); }
+            catch (BrowserException e) { try { ObjectNode no = Json.obj(); no.put("behavior", "deny"); send("Page.setDownloadBehavior", no); } catch (BrowserException ignored) { /* a Chrome without either: its own download prompt stays */ } }
         } catch (BrowserException e) {
             throw e;
         } catch (InterruptedException e) {
@@ -350,7 +365,19 @@ final class Browser implements AutoCloseable {
     }
 
     private static String hostOf(String url) {
-        try { String h = URI.create(url).getHost(); return h == null ? "" : h.toLowerCase(); } catch (Exception e) { return ""; }
+        try { String h = URI.create(url).getHost(); return h == null ? "" : h.toLowerCase().replaceAll("\\.+$", ""); } catch (Exception e) { return ""; }      // "example.com." is example.com
+    }
+
+    /**
+     * The address of the page as Chrome itself reports it. It is never taken
+     * from the page's own script: a page can make its script say anything, and
+     * every check on where the browser is (the channel's sites, account pages,
+     * the site a saved sign-in belongs to) depends on this being true.
+     */
+    private String currentUrl() throws BrowserException {
+        JsonNode h = send("Page.getNavigationHistory", Json.obj());
+        int i = h.path("currentIndex").asInt(-1);
+        return i < 0 ? "" : h.path("entries").path(i).path("url").asText("");
     }
 
     // ---------- actions ----------
@@ -362,23 +389,60 @@ final class Browser implements AutoCloseable {
      * printer, another machine) through the browser.
      */
     static boolean isLocalAddress(String host) {
-        String h = host == null ? "" : host.toLowerCase();
+        String h = host == null ? "" : host.toLowerCase().replaceAll("\\.+$", "");
         if (h.startsWith("[")) h = h.substring(1, Math.max(1, h.length() - 1));
         if (h.isEmpty() || h.equals("localhost") || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.equals("0.0.0.0") || h.equals("::1") || h.equals("::")) return true;
         if (h.startsWith("fe80:") || h.startsWith("fc") && h.contains(":") || h.startsWith("fd") && h.contains(":")) return true;
         if (h.startsWith("::ffff:") || h.startsWith("0:0:0:0:0:ffff:") || h.startsWith("64:ff9b:")) return true;   // an IPv4 address wrapped in an IPv6 one: never a public site
-        if (h.matches("\\d+")) return true;                               // a bare number is an IP in disguise
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{1,3})\\.(\\d{1,3})\\.\\d{1,3}\\.\\d{1,3}").matcher(h);
-        if (!m.matches()) return false;
-        int a = Integer.parseInt(m.group(1)), b = Integer.parseInt(m.group(2));
+        if (h.contains(":")) {                                           // an IPv6 address: judged by what it is, however it is written out (0:0:0:0:0:0:0:1)
+            try { return localIp(java.net.InetAddress.getByName(h)); } catch (Exception e) { return true; }
+        }
+        /* a host made only of numbers is an IP address, and Chrome reads more spellings of one than
+           four plain parts: 2130706433, 0x7f000001, 0177.0.0.1, 127.1. Only the plain form can be public. */
+        if (!h.matches("(0x[0-9a-f]+|[0-9]+)(\\.(0x[0-9a-f]+|[0-9]+))*")) return false;
+        String[] part = h.split("\\.");
+        if (part.length != 4) return true;
+        int[] n = new int[4];
+        for (int i = 0; i < 4; i++) {
+            if (!part[i].matches("[0-9]{1,3}") || (part[i].length() > 1 && part[i].startsWith("0"))) return true;
+            n[i] = Integer.parseInt(part[i]);
+            if (n[i] > 255) return true;
+        }
+        int a = n[0], b = n[1];
         return a == 127 || a == 10 || a == 0 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
+    }
+
+    private static boolean localIp(java.net.InetAddress a) {
+        if (a.isLoopbackAddress() || a.isAnyLocalAddress() || a.isSiteLocalAddress() || a.isLinkLocalAddress() || a.isMulticastAddress()) return true;
+        byte[] b = a.getAddress();
+        if (b.length == 4) return b[0] == 0 || ((b[0] & 0xff) == 100 && (b[1] & 0xc0) == 64);          // 0.x and the carrier range 100.64/10
+        return (b[0] & 0xfe) == 0xfc;                                                                  // fc00::/7, private IPv6
+    }
+
+    /**
+     * A public-looking name that leads to this computer or the local network
+     * (a name set up to point at 127.0.0.1 or at a router). Looked up once a
+     * minute per name. A name that cannot be looked up cannot be opened either.
+     */
+    private static final Map<String, long[]> LOOKED_UP = new ConcurrentHashMap<>();
+    static boolean resolvesLocal(String host) {
+        String h = host == null ? "" : host.toLowerCase().replaceAll("\\.+$", "");
+        if (h.isEmpty() || h.startsWith("[") || h.contains(":") || h.matches("[0-9.]+")) return false;       // an address, not a name: isLocalAddress judges it
+        long now = System.currentTimeMillis();
+        long[] seen = LOOKED_UP.get(h);
+        if (seen != null && now - seen[0] < 60000) return seen[1] == 1;
+        boolean local = false;
+        try { for (java.net.InetAddress a : java.net.InetAddress.getAllByName(h)) if (localIp(a)) { local = true; break; } } catch (Exception e) { local = false; }
+        if (LOOKED_UP.size() > 400) LOOKED_UP.clear();
+        LOOKED_UP.put(h, new long[] { now, local ? 1 : 0 });
+        return local;
     }
 
     private static final boolean ALLOW_LOCAL = "1".equals(System.getenv("SERPSQUAD_ALLOW_LOCAL_BROWSING"));   // test sites only
 
     String open(String url) throws BrowserException {
         if (url == null || !url.matches("(?i)https?://.+")) throw new BrowserException("Only http and https addresses can be opened.");
-        if (!ALLOW_LOCAL && isLocalAddress(hostOf(url))) throw new BrowserException("Addresses on this computer or the local network cannot be opened by the agent.");
+        if (!ALLOW_LOCAL && (isLocalAddress(hostOf(url)) || resolvesLocal(hostOf(url)))) throw new BrowserException("Addresses on this computer or the local network cannot be opened by the agent.");
         if (hostAllowed != null && !hostAllowed.test(hostOf(url))) throw new BrowserException("This signed-in Chrome window is limited to the sites of its channel. " + hostOf(url) + " is not one of them.");
         if (hostAllowed != null && sensitive(url)) throw new BrowserException("That page holds account, security or payment settings. The agent does not open such pages.");
         if (anySite && wideRefusal(url) != null) throw new BrowserException(wideRefusal(url));
@@ -433,7 +497,9 @@ final class Browser implements AutoCloseable {
 
     private JsonNode snapshot() throws BrowserException {
         ensureStarted();
-        return Json.parse(eval(SNAPSHOT_JS).asText("{}"));
+        JsonNode s = Json.parse(eval(SNAPSHOT_JS).asText("{}"));
+        if (s instanceof ObjectNode) ((ObjectNode) s).put("url", currentUrl());       // see currentUrl(): not the page's word for it
+        return s;
     }
 
     private static final java.util.regex.Pattern SIGN_IN_PATH = java.util.regex.Pattern.compile("(?i)(^|/)(wp-login\\.php|login|log-in|signin|sign-in|sign_in|authwall|checkpoint|i/flow/login|uas/login)(/|$)");
@@ -449,7 +515,7 @@ final class Browser implements AutoCloseable {
         JsonNode s = snapshot();
         String url = s.path("url").asText("");
         String host = hostOf(url);
-        if (!ALLOW_LOCAL && url.matches("(?i)https?://.+") && isLocalAddress(host)) {
+        if (!ALLOW_LOCAL && url.matches("(?i)https?://.+") && (isLocalAddress(host) || resolvesLocal(host))) {
             ObjectNode p = Json.obj();
             p.put("url", "about:blank");
             send("Page.navigate", p);
@@ -504,8 +570,10 @@ final class Browser implements AutoCloseable {
         JsonNode v = eval("(() => { const el = document.querySelector('[data-ssa=\"" + ref + "\"]'); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect();"
             + " const hint = [el.getAttribute('autocomplete'), el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' ');"
             + " const link = el.closest('a[href]'); if (link && link.target) link.removeAttribute('target'); const form = el.closest('form[target]'); if (form) form.removeAttribute('target');"
-            + " return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(), editable: el.isContentEditable,"
-            + " label: (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 90), link: !!link && /^https?:/i.test(link.href || ''),"
+            + " return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, tag: el.tagName.toLowerCase(), type: String((el.tagName === 'BUTTON' || el.tagName === 'INPUT' ? el.type : el.getAttribute('type')) || '').toLowerCase(), editable: el.isContentEditable,"
+            + " submit: (el.tagName === 'BUTTON' || el.tagName === 'INPUT') && (el.type === 'submit' || el.type === 'image') && !!el.form, toggle: el.getAttribute('role') === 'switch',"
+            + " acts: !!link && /[?&](_wpnonce|nonce|csrf[-_]?token|authenticity_token|xsrf[-_]?token)=/i.test(link.href || ''),"
+            + " label: (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 90), link: !!link && /^https?:/i.test(link.href || '') && String(link.href).split('#')[0] !== String(location.href).split('#')[0],"
             + " secret: /pass(word|code|phrase)?|secret|token|api.?key|licen[cs]e.?key|otp|one-time|2fa|verification|cvv|cvc|card.?number|cc-/i.test(hint) }); })()");
         if (v == null || v.isNull() || v.asText("").isEmpty()) throw new BrowserException("There is no element [" + ref + "] on the page now. Read the page again and use a current number.");
         return Json.parse(v.asText());
@@ -549,7 +617,10 @@ final class Browser implements AutoCloseable {
         JsonNode before = snapshotGuard();
         if (signInPage(before)) throw new BrowserException("This is a sign-in page. A person has to sign in; the agent does not.");
         JsonNode at = locate(ref);
-        if (lookOnly && changesSomething(at.path("label").asText(""), at.path("link").asBoolean(false), "submit".equals(at.path("type").asText(""))))
+        /* a link back to the same page ("#") is a button in disguise, a button in a form submits it whether or not it says so,
+           a link that carries a one-time token is an action, and a switch saves the moment it is flipped */
+        if (lookOnly && (at.path("acts").asBoolean(false) || at.path("toggle").asBoolean(false)
+            || changesSomething(at.path("label").asText(""), at.path("link").asBoolean(false), at.path("submit").asBoolean(false))))
             throw new BrowserException("This run only looks and proposes. [" + ref + "] \"" + Json.clip(at.path("label").asText(""), 60) + "\" would change something, so it was not clicked. Describe the change in your proposal or report instead.");
         if (toolMode && TOOL_CHANGES.matcher(at.path("label").asText("")).find())
             throw new BrowserException("In an SEO tool the agent reads and searches. [" + ref + "] \"" + Json.clip(at.path("label").asText(""), 60) + "\" would change the account, spend its credits or send something, so it was not clicked. Say in the report what a person should do there.");
@@ -561,7 +632,9 @@ final class Browser implements AutoCloseable {
 
     private JsonNode snapshotGuard() throws BrowserException {
         ensureStarted();
-        return Json.parse(eval("JSON.stringify({ url: location.href, hasPassword: [...document.querySelectorAll('input[type=password]')].some((el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; }) })").asText("{}"));
+        JsonNode s = Json.parse(eval("JSON.stringify({ url: location.href, hasPassword: [...document.querySelectorAll('input[type=password]')].some((el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; }) })").asText("{}"));
+        if (s instanceof ObjectNode) ((ObjectNode) s).put("url", currentUrl());
+        return s;
     }
 
     /** Choose an option in a drop-down list by its visible text. */
@@ -665,17 +738,19 @@ final class Browser implements AutoCloseable {
      * Sign in to an SEO tool with a sign-in a person saved on this computer.
      * This is the program acting, never Claude: the user name and password
      * come from the local store and go straight into the page. It types only
-     * when the page is on the site the sign-in was saved for, never completes
+     * when the page is on the host the sign-in was saved for (or that site's
+     * own sign-in host: see Vault.signInHost), never on somebody's own corner
+     * of a shared site such as name.example.com, never completes
      * a captcha or a code, and gives up (so a person signs in) the moment the
      * site asks for more than a user name and a password.
      */
-    String signIn(String user, String password, String site) throws BrowserException {
+    String signIn(String user, String password, String savedHost) throws BrowserException {
         ensureStarted();
         boolean sent = false;
         for (int stage = 0; stage < 3 && !sent; stage++) {
             JsonNode f = Json.parse(eval(SIGNIN_JS).asText("{}"));
-            String host = f.path("host").asText("");
-            if (!Vault.site(host).equals(site)) throw new BrowserException("The sign-in page is on " + host + ", not on the site this sign-in was saved for, so nothing was typed. A person has to sign in.");
+            String host = hostOf(currentUrl());                 // from Chrome, never from the page
+            if (!Vault.signInHost(savedHost, host)) throw new BrowserException("The sign-in page is on " + (host.isEmpty() ? "another address" : host) + ", not on the site this sign-in was saved for, so nothing was typed. A person has to sign in.");
             if (f.path("captcha").asBoolean(false)) throw new BrowserException("The site asks to prove a person is there (a captcha). The agent does not do that; a person has to sign in.");
             if (f.path("code").asBoolean(false)) throw new BrowserException("The site asks for a code. A person has to sign in.");
             if (f.path("pass").asBoolean(false)) {
@@ -854,13 +929,22 @@ final class Browser implements AutoCloseable {
      * never left open to other programs on this computer between tasks.
      */
     @Override
-    public void close() {
+    public synchronized void close() {
+        /* called by the task when it ends, by the watchdog when a run stands still and when the program stops:
+           one at a time, each on its own copy of the handle */
         WebSocket socket = ws;
-        if (proc != null) quitChrome();
+        Process p = proc;
+        if (p != null) quitChrome();
         ws = null;
         if (socket != null) { try { socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(3, TimeUnit.SECONDS); } catch (Exception ignored) { socket.abort(); } }
-        if (proc != null) {
-            try { if (!proc.waitFor(8, TimeUnit.SECONDS)) proc.destroy(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); proc.destroy(); }
+        if (p != null) {
+            try {
+                if (!p.waitFor(8, TimeUnit.SECONDS)) {
+                    p.destroy();
+                    /* a Chrome that hangs ignores a polite stop, and one left behind keeps the control port: the next task could not start */
+                    if (!p.waitFor(4, TimeUnit.SECONDS)) { p.destroyForcibly(); p.waitFor(4, TimeUnit.SECONDS); }
+                }
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); p.destroyForcibly(); }
             proc = null;
         }
     }

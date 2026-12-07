@@ -257,7 +257,7 @@ final class Worker {
                 String[] c = vault.forHost(host);
                 if (c == null) throw new Browser.BrowserException(tool.path("name").asText("The tool") + " asks for a sign-in, and no sign-in is saved for it on this computer (Settings, Saved sign-ins). A person has to sign in in its Chrome ID. Carry on without this tool and say so in the report.");
                 Log.info("  signing in to " + tool.path("name").asText("an SEO tool") + " with the sign-in saved on this computer");
-                return b.signIn(c[0], c[1], Vault.site(host));
+                return b.signIn(c[0], c[1], c[2]);
             }
         };
     }
@@ -713,7 +713,8 @@ final class Worker {
         pc.put("agentMemoryMb", Runtime.getRuntime().maxMemory() / 1048576L);
         pc.put("freeDiskGb", cfg.home.toFile().getUsableSpace() / 1073741824L);
         pc.put("workDir", cfg.home.resolve("work").toString());
-        ObjectNode saved = Checkpoint.pending(cfg.dataDir());
+        /* only between tasks: while one runs, its own files are being written and are nobody else's to read or tidy */
+        ObjectNode saved = current == null ? Checkpoint.pending(cfg.dataDir()) : null;
         if (saved != null && current == null) pc.put("cutOff", saved.path("title").asText(""));
         ObjectNode chat = s.putObject("chat");
         chat.put("answering", chatting);

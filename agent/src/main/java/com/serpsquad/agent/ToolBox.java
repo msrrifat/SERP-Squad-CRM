@@ -86,6 +86,17 @@ final class ToolBox {
 
     boolean canRequestApproval() { return canRequestApproval && !cleared; }
 
+    /**
+     * Has this run done anything that may have changed something outside the
+     * CRM (pressed, typed or uploaded in its own window, delivered code,
+     * published a post)? The CRM is told with the result: a run that has is
+     * never started again by itself, because the change may already be live.
+     */
+    private volatile boolean acted = false;
+    boolean acted() { return acted; }
+    void setActed() { acted = true; }
+    private static final java.util.regex.Pattern ACTS = java.util.regex.Pattern.compile("^(browser_(click|type|select|upload)|repo_(write|add_media|publish)|blog_plan_publish|blog_plan_published|drive_save)$");
+
     boolean checkedAuto() { return checkedAuto; }
 
     /** The second check passed the plan: from here this run may act, on exactly that plan. */
@@ -213,6 +224,7 @@ final class ToolBox {
     }
 
     Outcome run(String name, JsonNode input) {
+        if (changeAllowed() && !inTool() && ACTS.matcher(name == null ? "" : name).matches()) acted = true;      // noted before the step: one cut off half way counts
         try {
             switch (name) {
                 case "finish_task":

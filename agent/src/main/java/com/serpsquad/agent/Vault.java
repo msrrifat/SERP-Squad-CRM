@@ -56,7 +56,27 @@ final class Vault {
     }
 
     static String hostOf(String url) {
-        try { String h = URI.create(url).getHost(); return h == null ? "" : h.toLowerCase(); } catch (Exception e) { return ""; }
+        try { String h = URI.create(url).getHost(); return h == null ? "" : h.toLowerCase().replaceAll("\\.+$", ""); } catch (Exception e) { return ""; }       // "example.com." is example.com
+    }
+
+    private static final java.util.Set<String> SIGN_IN_NAMES = java.util.Set.of("www", "accounts", "account", "login", "signin", "auth", "id", "sso", "app", "secure", "my");
+
+    /**
+     * May a sign-in saved for one host be typed into a page on another? Only
+     * on that same host, on the bare site, or on one of the few names a site
+     * keeps for its own sign-in (accounts.example.com, login.example.com).
+     * Being on the same site is not enough: on sites where everyone gets a
+     * corner of their own (name.example.com) that corner belongs to whoever
+     * registered it, and a sign-in form there is theirs, not the site's.
+     */
+    static boolean signInHost(String saved, String page) {
+        String s = saved == null ? "" : saved.toLowerCase().replaceAll("\\.+$", ""), p = page == null ? "" : page.toLowerCase().replaceAll("\\.+$", "");
+        if (s.isEmpty() || p.isEmpty()) return false;
+        if (p.equals(s)) return true;
+        String site = site(s);
+        if (!site(p).equals(site) || !site.contains(".")) return false;
+        if (p.equals(site)) return true;
+        return SIGN_IN_NAMES.contains(p.substring(0, p.length() - site.length() - 1));
     }
 
     private byte[] key() throws Exception {
@@ -64,6 +84,8 @@ final class Vault {
         if (Files.exists(file) && (load().size() > 0 || root().path("secrets").size() > 0)) throw new IllegalStateException("The key for the saved sign-ins is missing, so they cannot be read. Remove them and save them again.");
         byte[] k = new byte[32];
         random.nextBytes(k);
+        Files.writeString(keyFile, "", StandardCharsets.UTF_8);            // closed to others before the key is in it
+        Secure.ownerOnly(keyFile, false);
         Files.writeString(keyFile, Base64.getEncoder().encodeToString(k), StandardCharsets.UTF_8);
         Secure.ownerOnly(keyFile, false);
         return k;
@@ -196,13 +218,14 @@ final class Vault {
         return false;
     }
 
-    /** The saved sign-in for the site a page is on: { user, password }, or null. */
+    /** The saved sign-in for the site a page is on: { user, password, the host it was saved for }, or null. Whether it may be typed on a given page is signInHost's decision. */
     synchronized String[] forHost(String host) {
         String s = site(host);
         if (s.isEmpty()) return null;
         for (JsonNode x : load()) if (x.path("site").asText("").equals(s)) {
             String u = open(x.path("user").asText("")), p = open(x.path("pass").asText(""));
-            return u.isEmpty() || p.isEmpty() ? null : new String[] { u, p };
+            String saved = hostOf(x.path("loginUrl").asText(""));
+            return u.isEmpty() || p.isEmpty() ? null : new String[] { u, p, saved.isEmpty() ? s : saved };
         }
         return null;
     }

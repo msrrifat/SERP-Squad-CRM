@@ -103,6 +103,8 @@ function load(name) {
   }
   if (!rightShape(name, v)) v = EMPTY[name]();
   if (name === "config") v = { ...EMPTY.config(), ...v, global: { ...EMPTY.config().global, ...(v.global || {}) }, projects: v.projects || {}, playbooks: v.playbooks || {} };
+  /* a store written before one of its parts existed gets that part now, so code that reads it never meets "undefined" */
+  else if (!Array.isArray(v)) { const base = EMPTY[name](); for (const k of Object.keys(base)) if (v[k] === undefined) v[k] = base[k]; }
   cache[name] = v;
   return v;
 }
@@ -226,14 +228,17 @@ function openSecrets(box, key) {
 }
 function secrets() {
   if (secretsCache) return secretsCache;
-  let raw = null;
-  try { raw = JSON.parse(readFileSync(new URL("secrets.json", DIR), "utf8")); } catch { raw = null; }
+  let raw = null, unreadable = false;
+  try { raw = JSON.parse(readFileSync(new URL("secrets.json", DIR), "utf8")); } catch (e) { raw = null; unreadable = e?.code !== "ENOENT"; }
   let v = raw;
   if (raw?.enc) {
     const key = master();
     v = key ? openSecrets(raw, key) : null;
     secretsLocked = !v;
   }
+  /* a file that is there but could not be read or parsed (a disk error, a half-written file) is not "no keys":
+     it is locked like one that cannot be decrypted, so saving a key moves it aside instead of replacing it */
+  if (unreadable) { secretsLocked = true; console.log("[agentops] secrets.json exists but could not be read; it is kept aside if a key is saved again"); }
   secretsCache = { claude: v?.claude?.key ? v.claude : null, projects: v?.projects && typeof v.projects === "object" ? v.projects : {}, dataforseo: v?.dataforseo?.login && v?.dataforseo?.password ? v.dataforseo : null,
     google: v?.google?.clientEmail && v?.google?.privateKey ? v.google : null };
   /* an older plain file is moved to the encrypted form the first time it is read */
@@ -657,7 +662,7 @@ function blogRoute(pid) {
 function blogUsed(pid) {
   const posts = deps.readDocCached("optimization", {})?.[pid]?.opt?.website?.postsPlan?.posts || [], from = periodStart("month");
   const used = { blog: 0, news: 0, faq: 0 };
-  for (const p of posts) if (p?.status === "published" && p.publishedBy === "agent" && (p.publishedAt || 0) >= from) used[blogKindOf(p)] += 1;
+  for (const p of posts) if (p?.publishedBy === "agent" && ((p.status === "published" && (p.publishedAt || 0) >= from) || (p.status === "scheduled" && (p.agentAt || p.updatedAt || 0) >= from))) used[blogKindOf(p)] += 1;
   return used;
 }
 const blogKindOf = (p) => (p?.kind === "news" ? "news" : p?.category === "answer" ? "faq" : "blog");
@@ -1735,9 +1740,19 @@ const dayKey = (t = now()) => zoned(t).d;
 /* the agency's calendar day as a number, to count whole days between two moments */
 const dayNo = (t = now()) => { const z = zoned(t); return Math.floor(Date.UTC(z.y, +z.m - 1, +z.d) / 864e5); };
 /* when the current day, week (from Monday) or month began, in the agency's time zone */
+function zonedMidnight(y, m, d) {
+  const want = Date.UTC(y, m - 1, d);                     // also takes a day number below 1: the days before the 1st
+  let t = want;
+  for (let i = 0; i < 3; i++) {
+    const z = zoned(t), diff = Date.UTC(z.y, +z.m - 1, +z.d, z.h, z.min) - want;
+    if (!diff) break;
+    t -= diff;
+  }
+  return t;
+}
 function periodStart(per) {
-  const z = zoned(), today = now() - ((z.h * 60 + z.min) * 60e3 + (now() % 60e3));
-  return per === "day" ? today : per === "week" ? today - ((z.dow + 6) % 7) * 864e5 : today - (+z.d - 1) * 864e5;
+  const z = zoned();
+  return per === "day" ? zonedMidnight(z.y, +z.m, +z.d) : per === "week" ? zonedMidnight(z.y, +z.m, +z.d - ((z.dow + 6) % 7)) : zonedMidnight(z.y, +z.m, 1);
 }
 /* ---------- working hours ----------
    When set, work the agent starts by itself (scheduled tasks, its own
@@ -1896,6 +1911,14 @@ function blockOf(t, device) {
    No run may last longer than RUN_HOURS, whatever the device says. */
 const RUN_HOURS = 3, RUN_MINUTES_SOFT = 90, APPROVAL_DAYS = 14;
 const INTERRUPTED = "The agent's computer went silent while it was making this approved change, so part of it may already be live. Check the page or profile, then press Run again if it still needs doing.";
+const INTERRUPTED_ALONE = "The agent's computer went silent while it was making this change on its own, so part of it may already be live. Check the page or profile, then press Run again if it still needs doing.";
+/* A run "is acting" from the moment it may change something outside the CRM: the second run of an approved
+   change (phase execute), a run that acts alone once the second check passed its plan (the device says so with
+   a "cleared" event), and a run that acts alone with the second check switched off (from its first step).
+   Such a run is never started again by itself after silence, a failure or a release: part of the change may
+   be live, and a second run without a warning would post, reply or publish the same thing twice. */
+const isActing = (t) => t.phase === "execute" || t.acting === true;
+const MAYBE_LIVE = " Part of the change may already be live: check the page or profile before running it again.";
 function requeueStale() {
   let changed = false;
   for (const t of load("tasks")) {
@@ -1910,7 +1933,7 @@ function requeueStale() {
     if (!tooLong && now() - (t.heartbeatAt || t.startedAt || 0) < 20 * 60e3) continue;
     changed = true;
     t.silent = { deviceId: t.deviceId, at: now(), ...(tooLong ? { tooLong: true } : {}) };
-    if (t.phase === "execute") { t.status = "failed"; t.interrupted = true; t.finishedAt = now(); t.error = tooLong ? `This run lasted more than ${RUN_HOURS} hours and was ended. Part of the approved change may already be live: check the page or profile before running it again.` : INTERRUPTED; }
+    if (isActing(t)) { t.status = "failed"; t.interrupted = true; t.finishedAt = now(); t.error = tooLong ? `This run lasted more than ${RUN_HOURS} hours and was ended.${MAYBE_LIVE}` : t.phase === "execute" ? INTERRUPTED : INTERRUPTED_ALONE; }
     else if (tooLong) { t.status = "failed"; t.finishedAt = now(); t.error = `This run lasted more than ${RUN_HOURS} hours and was ended.`; }
     else if ((t.attempts || 0) >= 3) { t.status = "failed"; t.error = "The device stopped responding three times while running this task."; t.finishedAt = now(); }
     else { t.status = "queued"; t.deviceId = null; }
@@ -2309,12 +2332,14 @@ function hideRe() {
   return hideCache.re;
 }
 const CONFIDENTIAL = "[confidential]";
+/* fields that are not text for the agent to read: the run's own Claude key, ids, checksums. Exact names only. */
+const HIDE_SKIP = /^(claudeApiKey|apiKey|key|keySource|publicKey|token|secret|password|sha256|id|th)$|Id$/;
 /* every string in what a device is about to receive, with the confidential words taken out; keys and tokens are left alone */
 function hideDeep(v, re = hideRe()) {
   if (!re) return v;
   if (typeof v === "string") return v.replace(re, CONFIDENTIAL);
   if (Array.isArray(v)) return v.map((x) => hideDeep(x, re));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, /key|token|secret|password|sha256|^id$|Id$|^th$/.test(k) ? x : hideDeep(x, re)]));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, HIDE_SKIP.test(k) ? x : hideDeep(x, re)]));
   return v;
 }
 const hidden = async (answer) => { const [code, out] = await answer; return [code, hideDeep(out)]; };
@@ -2973,7 +2998,7 @@ const SERVER_TOOLS = [
     return { ok: true, recorded: it.title, section: it.section };
   }),
   tool("suggest_task", "Propose a follow-up task for this project (for example a rank-drop diagnosis for one keyword). It starts by itself only when that task type is open or within its working limit; otherwise it waits for a person.", { type: { type: "string", description: "Task type key, one of: " + CATALOG.filter((c) => !c.agencyOnly).map((c) => c.key).join(", ") }, title: { type: "string" }, instructions: { type: "string", description: "Exactly what to do, with the keyword, page or date it concerns." }, reason: { type: "string", description: "Why it is worth doing, in one sentence." }, needs_approval: { type: "boolean", description: "True when this follow-up must be approved by a person even where its task type is set to act alone." } }, ["type", "title", "instructions"], (ctx, a) => {
-    const cat = CATALOG_BY_KEY[a.type];
+    const cat = Object.hasOwn(CATALOG_BY_KEY, String(a.type)) ? CATALOG_BY_KEY[a.type] : null;
     if (!cat || cat.agencyOnly) return { error: "Unknown task type key." };
     const open = load("tasks").filter((t) => t.projectId === ctx.task.projectId && t.source === "agent" && ACTIVE.has(t.status)).length;
     if (!ctx.chat && open >= 10) return { error: "This project already has ten open agent-suggested tasks. Do not suggest more." };
@@ -3204,7 +3229,7 @@ const SERVER_TOOLS = [
     const url = cut(httpUrl(a.url), 400), host = hostOfUrl(a.site), l = linksOf(pid);
     if (url && l.built.some((x) => x.url === url && x.type === a.type)) return { error: "That link is already recorded." };
     const def = LINK_TYPES.find(([k]) => k === a.type);
-    const row = { id: uid("lk_"), type: a.type, site: host, url, target: cut(String(a.target || ""), 300), anchor: line(a.anchor, 160), state, note: line(a.note, 300), at: now(), taskId: ctx.chat ? null : ctx.task.id };
+    const row = { id: uid("lk_"), type: a.type, site: host, url, target: clip(a.target || "", 300), anchor: line(a.anchor, 160), state, note: line(a.note, 300), at: now(), taskId: ctx.chat ? null : ctx.task.id };
     l.built.push(row);
     if (l.built.length > 3000) l.built.splice(0, l.built.length - 3000);
     save("links");
@@ -3270,6 +3295,8 @@ const SERVER_TOOLS = [
     if (!p) return { error: "There is no post with that id in the plan. See blog_plan." };
     const b = rulesOf(pid).blog, md = scrub(String(a.markdown || "").replace(/\r\n?/g, "\n")).trim(), words = md.split(/\s+/).filter(Boolean).length;
     if (p.status === "published" && b.adjust === "never") return { error: "A post that is already published is never changed for this project (Blog publishing rules)." };
+    /* the CRM's copy of a published post is the team's record of what is live: it is not replaced before a person agreed to the change */
+    if (p.status === "published" && b.adjust === "ask" && !personApproved(ctx.task)) return { error: "A post that is already published may be changed only with a person's approval of the exact change (Blog publishing rules). Put the adjusted text in your proposal (request_approval); save it with blog_plan_write in the run that carries the approved change out." };
     if (words < 120) return { error: "That is not a whole article. Send the complete text in Markdown." };
     if (md.length > 60000) return { error: "That is too long for one post (60,000 characters at most)." };
     if (b.wordsMin && words < b.wordsMin) return { error: `The rules ask for at least ${b.wordsMin} words; this has ${words}.` };
@@ -3289,6 +3316,7 @@ const SERVER_TOOLS = [
     const p = got.posts.find((x) => x.id === a.id && x.status !== "removed");
     if (!p?.content?.markdown) return { error: "That post is not written yet. Save its text with blog_plan_write first." };
     if (p.status === "published") return { error: "That post is already published." };
+    if (p.status === "scheduled") return { error: "That post is already scheduled on the website. Change its date there, or ask a person." };
     const room = blogRoom(pid, p);
     if (room) return { error: room };
     if (rulesOf(pid).blog.kinds[blogKindOf(p)].approval === "ask" && !personApproved(ctx.task)) return { error: `${BLOG_KINDS.find(([k]) => k === blogKindOf(p))[1]} need a person's approval before they are published, and no person approved this run. Put the post in your proposal (request_approval), or queue it with suggest_task (needs_approval true).` };
@@ -3391,7 +3419,7 @@ function overview(admin) {
     seoData: { enabled: seoGlobal().enabled, usdPerMonth: seoGlobal().usdPerMonth, login: !!dfsCreds(""), own: dfsOwn(), balance: dfsBalanceView(), monthUsd: usd4(seoCompanyUsd()), monthCalls: seoCompanyCalls(), testedAt: cfg.global.seoTestedAt || 0, testOk: cfg.global.seoTestOk === true, requestsPerTask: SEO_REQUESTS_PER_TASK, apis: SEO_APIS },
     projects: projects.map((p) => {
       const blocked = tasks.filter((t) => t.projectId === p.id && (t.status === "queued" || t.status === "approved")).length;
-      return { ...p, setting: projectSetting(p.id), brand: brandSummary(p.id), photos: (load("media")[p.id] || []).length, linkRequests: (load("links")[p.id]?.requests || []).filter((x) => !x.done).length, resources: (load("resources")[p.id] || []).length, repo: load("repos")[p.id]?.url ? { ready: !!(load("repos")[p.id].method === "token" ? load("repos")[p.id].tokenAt : load("repos")[p.id].publicKey), ok: load("repos")[p.id].test?.ok === true } : null, visibility: (() => { const v = load("visibility")[p.id], last = v?.runs?.[v.runs.length - 1]; return last ? { at: last.at, share: visRunSummary(last).share, asked: last.results.length } : null; })(), workItems: (workStore().projects[p.id] || []).length, learning: (() => { const l = learningOf(p.id); return { done: l.done, lessons: l.lessons }; })(), tasks: Object.fromEntries(CATALOG.filter((c) => !!c.agencyOnly === (p.id === AGENCY_PROJECT)).map((c) => [c.key, { ...taskSetting(p.id, c.key), used: runsInWindow(p.id, c.key, PERIOD_MS[taskSetting(p.id, c.key).per]) }])), usage: usageOf(p.id), waiting: blocked, api: (() => { const g = projectOf(p.id)?.raw?.google || {}; return { searchConsole: !!(g.connectionId && g.gscSite), gscSite: g.gscSite || "", analytics: !!g.ga4Property, ga4Property: g.ga4Property ? String(g.ga4Property) : "" }; })(), ownKey: maskKey(secrets().projects[p.id]), chat: { pending: !!pendingOf(p.id), last: (load("chats")[p.id]?.messages || []).slice(-1).map((m) => ({ role: m.role, at: m.at, text: clip(m.text, 90) }))[0] || null } };
+      return { ...p, setting: projectSetting(p.id), brand: brandSummary(p.id), photos: (load("media")[p.id] || []).length, linkRequests: (load("links")[p.id]?.requests || []).filter((x) => !x.done).length, resources: (load("resources")[p.id] || []).length, repo: load("repos")[p.id]?.url ? { ready: !!(load("repos")[p.id].method === "token" ? load("repos")[p.id].tokenAt : load("repos")[p.id].publicKey), ok: load("repos")[p.id].test?.ok === true } : null, visibility: (() => { const v = load("visibility")[p.id], last = v?.runs?.[v.runs.length - 1]; return last ? { at: last.at, share: visRunSummary(last).share, asked: last.results.length } : null; })(), workItems: (workStore().projects[p.id] || []).length, learning: (() => { const l = learningOf(p.id); return { done: l.done, lessons: l.lessons }; })(), tasks: Object.fromEntries(CATALOG.filter((c) => !!c.agencyOnly === (p.id === AGENCY_PROJECT)).map((c) => [c.key, { ...taskSetting(p.id, c.key), used: runsInWindow(p.id, c.key, taskSetting(p.id, c.key).per) }])), usage: usageOf(p.id), waiting: blocked, api: (() => { const g = projectOf(p.id)?.raw?.google || {}; return { searchConsole: !!(g.connectionId && g.gscSite), gscSite: g.gscSite || "", analytics: !!g.ga4Property, ga4Property: g.ga4Property ? String(g.ga4Property) : "" }; })(), ownKey: maskKey(secrets().projects[p.id]), chat: { pending: !!pendingOf(p.id), last: (load("chats")[p.id]?.messages || []).slice(-1).map((m) => ({ role: m.role, at: m.at, text: clip(m.text, 90) }))[0] || null } };
     }),
     devices: load("devices").filter((d) => !d.revoked).map(({ th, ...d }) => ({ ...d, online: now() - (d.lastSeen || 0) < 3 * 60e3, currentTask: tasks.find((t) => t.status === "running" && t.deviceId === d.id)?.title || null })),
     tasks: tasks.slice(-200).reverse().map((t) => ({ ...lightTask(t), blockedReason: t.status === "queued" || t.status === "approved" ? blockOf(t, null) : null })),
@@ -3933,7 +3961,7 @@ function agentClaim(d) {
     t.status = "running"; t.deviceId = d.id; t.startedAt = now(); t.heartbeatAt = now(); t.firstStartedAt ||= now(); t.attempts = (t.attempts || 0) + 1; t.blockedReason = null; t.silent = null;
     const room = tokenRoom(t.projectId);
     t.runBudget = Math.max(20000, Math.min(cat.maxRunTokens || 300000, room.left));
-    t.runStartTokens = t.usage.total; t.runSpent = 0;
+    t.runStartTokens = t.usage.total; t.runSpent = 0; t.acting = false;
     const task = claimPayload(t, d);
     save("tasks");
     logActivity("task", `${d.name} started "${t.title}".`, { taskId: t.id, projectId: t.projectId });
@@ -3946,7 +3974,9 @@ function agentClaim(d) {
 function claimPayload(t, d) {
   const cat = CATALOG_BY_KEY[t.type], ts = taskSetting(t.projectId, t.type), cfg = load("config"), p = projectOf(t.projectId);
   {
-    const again = t.interrupted === true && t.phase === "execute";
+    const approval = cat.write ? (t.askAlways || gbpNeedsPerson(t.projectId, t.type) || (t.type === "blog_publish" && blogNeedsPerson(t.projectId)) || (t.type === "link_building" && linkNeedsPerson(t.projectId)) ? "ask" : ts.approval === "auto_positive" ? "auto" : ts.approval) : "none";
+    if (cat.write && t.phase !== "execute" && approval === "auto" && cfg.global.secondCheck === false) t.acting = true;
+    const again = t.interrupted === true && (t.phase === "execute" || cat.write);
     const projectKey = secrets().projects[t.projectId]?.key || "";
     const claudeKey = projectKey || (d.localKey === true ? "" : secrets().claude?.key || "");
     t.keySource = projectKey ? "project" : claudeKey ? "company" : "device";
@@ -3955,7 +3985,7 @@ function claimPayload(t, d) {
     const repo = t.projectId === AGENCY_PROJECT ? null : load("repos")[t.projectId];
     return {
       id: t.id, projectId: t.projectId, projectName: p.name, clientName: p.client, type: t.type, label: cat.label, title: t.title, instructions: t.instructions, reason: t.reason || "",
-      phase: t.phase, needs: cat.needs || [], write: !!cat.write, approval: cat.write ? (t.askAlways || gbpNeedsPerson(t.projectId, t.type) || (t.type === "blog_publish" && blogNeedsPerson(t.projectId)) || (t.type === "link_building" && linkNeedsPerson(t.projectId)) ? "ask" : ts.approval === "auto_positive" ? "auto" : ts.approval) : "none",
+      phase: t.phase, needs: cat.needs || [], write: !!cat.write, approval,
       ...(cat.write && !t.askAlways && !gbpNeedsPerson(t.projectId, t.type) && POLICY[ts.approval]?.[t.type] ? { policy: POLICY[ts.approval][t.type] } : {}),
       ...(t.type === "blog_publish" && !t.askAlways && ts.approval !== "ask" && blogPolicy(t.projectId) ? { policy: blogPolicy(t.projectId) } : {}),
       ...(t.type === "link_building" && !t.askAlways && ts.approval !== "ask" && linkPolicy(t.projectId) ? { policy: linkPolicy(t.projectId) } : {}),
@@ -3998,11 +4028,12 @@ function agentResume(d, body) {
   if (!t) return no("The task no longer exists.");
   if (cfg.global.resume === false) return no("Carrying on after a restart is switched off for the company.");
   const mine = t.status === "running" && t.deviceId === d.id;
-  const cutOff = t.silent?.deviceId === d.id && !t.silent.tooLong && now() - t.silent.at < RESUME_HOURS * 36e5 && (t.status === "queued" || (t.status === "failed" && t.interrupted === true && t.phase === "execute"));
+  const cutOff = t.silent?.deviceId === d.id && !t.silent.tooLong && now() - t.silent.at < RESUME_HOURS * 36e5 && (t.status === "queued" || (t.status === "failed" && t.interrupted === true && isActing(t)));
   if (!mine && !cutOff) return no("The task was finished, taken over or changed in the CRM in the meantime.");
   if ((t.resumes || 0) >= RESUME_MAX) return no(`This run was already carried on ${RESUME_MAX} times after a restart.`);
   const cat = CATALOG_BY_KEY[t.type], ps = projectSetting(t.projectId);
   if (!cat || !projectOf(t.projectId)) return no("The project or the task type no longer exists.");
+  if (t.projectId !== AGENCY_PROJECT && !onAgentList(t.projectId)) return no("The project was taken off the agent's list.");
   if (!ps.enabled && !cat.system) return no("The agent is no longer enabled for this project.");
   if (taskSetting(t.projectId, t.type).mode === "off") return no(`${cat.label} is switched off for this project.`);
   if (tokenRoom(t.projectId).left <= 0) return no("The project's token limit is used up.");
@@ -4588,6 +4619,7 @@ function agentEvent(d, body) {
   if (!t) return [200, { ok: true, stop: true }];
   t.events.push({ at: now(), kind: clip(body.kind || "note", 20), text: clip(body.text || "", 1500) });
   if (t.events.length > 300) t.events.splice(0, t.events.length - 300);
+  if (body.kind === "cleared" && t.status === "running") t.acting = true;      // from here the run may change things: see isActing
   t.heartbeatAt = now();
   save("tasks");
   return [200, { ok: true, stop: t.status !== "running" }];
@@ -4600,6 +4632,7 @@ async function agentTool(d, body) {
   const def = SERVER_TOOLS.find((x) => x.name === body?.name);
   if (!def) return [404, { error: "unknown_tool", detail: "No such CRM tool." }];
   if (turn) turn.m.turn.activityAt = now(); else t.heartbeatAt = now();
+  if (def.name.startsWith("crm_") && load("config").global.crmRead === false) return [200, { ok: true, result: { error: "Looking over the CRM is switched off for the agent." } }];
   let input = body.input && typeof body.input === "object" ? body.input : {};
   /* the agency chat has its own short list of tools, and names the project a tool works on */
   const company = !!turn && turn.pid === AGENCY_PROJECT;
@@ -4629,12 +4662,15 @@ function agentComplete(d, body) {
   }
   if (!t) return [409, { error: "not_running" }];
   t.silent = null;
+  /* did this run change anything outside the CRM? The device says so (acted). A device from before it could
+     say is taken at its worst: a run that was acting may have. */
+  const maybeLive = body.acted === true || (isActing(t) && body.acted !== false);
   const findings = (Array.isArray(body.findings) ? body.findings : []).slice(0, 40).map((f) => ({ severity: ["high", "medium", "low", "info"].includes(f?.severity) ? f.severity : "info", title: clip(f?.title || "", 200), detail: clip(f?.detail || "", 1500), action: clip(f?.action || "", 600) })).filter((f) => f.title);
   if (st === "needs_approval") {
     t.status = "needs_approval"; t.proposal = { summary: clip(body.summary || "", 600), details: clip(body.details || body.report || "", 12000), at: now(), check: cleanCheck(body.check) };
     logActivity("approval", t.proposal.check?.verdict === "fail" ? `"${t.title}" is waiting for approval: the second check found ${t.proposal.check.issues.length || "a"} problem${t.proposal.check.issues.length === 1 ? "" : "s"} in the plan.` : `"${t.title}" is waiting for approval.`, { taskId: t.id, projectId: t.projectId });
   } else if (st === "done") {
-    t.status = "done"; t.finishedAt = now(); t.result = { summary: clip(body.summary || "", 800), report: clip(body.report || "", 60000), findings, ...(cleanCheck(body.check) ? { check: cleanCheck(body.check), plan: clip(body.plan || "", 12000) } : {}) };
+    t.status = "done"; t.finishedAt = now(); t.interrupted = false; t.result = { summary: clip(body.summary || "", 800), report: clip(body.report || "", 60000), findings, ...(cleanCheck(body.check) ? { check: cleanCheck(body.check), plan: clip(body.plan || "", 12000) } : {}) };
     if (t.result.check?.verdict === "pass" && !t.approval) logActivity("task", `"${t.title}" was carried out without a person's approval, after the second check passed its plan.`, { taskId: t.id, projectId: t.projectId });
     if (CATALOG_BY_KEY[t.type]?.report && t.projectId !== AGENCY_PROJECT) addWork(t.projectId, taskWork(t));
     logActivity("task", `${d.name} finished "${t.title}".`, { taskId: t.id, projectId: t.projectId });
@@ -4643,18 +4679,24 @@ function agentComplete(d, body) {
        back to the queue untouched instead of every queued task failing in turn */
     t.releases = (t.releases || 0) + 1;
     if (t.usage.calls === 0) t.firstStartedAt = null;     // it never ran, so it does not count against the working limit
-    if (t.releases >= 6) { t.status = "failed"; t.finishedAt = now(); t.error = clip(body.error || "The device could not call Claude.", 500); }
+    if (body.acted === true) {
+      /* Claude became unreachable in the middle of the change: not back to the queue, a person looks first */
+      t.status = "failed"; t.finishedAt = now(); t.interrupted = true;
+      t.error = clip("The agent's computer could not reach Claude while it was making this change (" + (body.error || "no reason given") + ").", 500) + MAYBE_LIVE;
+    }
+    else if (t.releases >= 6) { t.status = "failed"; t.finishedAt = now(); t.error = clip(body.error || "The device could not call Claude.", 500); }
     else { t.status = t.phase === "execute" ? "approved" : "queued"; t.deviceId = null; t.attempts = Math.max(0, (t.attempts || 1) - 1); }
     logActivity("device", `${d.name} could not run "${t.title}": ${clip(body.error || "", 200)}`, { taskId: t.id, projectId: t.projectId });
   } else if (st === "stopped") {
-    t.status = "stopped"; t.finishedAt = now(); t.error = clip(body.error || "Stopped.", 500); t.result = { summary: clip(body.summary || "", 800), report: clip(body.report || "", 60000), findings };
+    t.status = "stopped"; t.finishedAt = now(); t.error = clip(body.error || "Stopped.", 500); if (maybeLive) t.interrupted = true; t.result = { summary: clip(body.summary || "", 800), report: clip(body.report || "", 60000), findings };
     logActivity("task", `"${t.title}" stopped: ${t.error}`, { taskId: t.id, projectId: t.projectId });
   } else {
     t.status = "failed"; t.finishedAt = now(); t.error = clip(body.error || "The task failed.", 800);
+    if (maybeLive) { t.interrupted = true; if (!/may already be live/.test(t.error)) t.error = clip(t.error, 700) + MAYBE_LIVE; }
     /* Looking and proposing can be done again, and a failure is often passing (a page that did
        not load, a stuck run). So such a task gets one more try by itself after ten minutes.
        Never a task that was making a change, and never a failure that would only repeat. */
-    const again = !t.autoRetried && t.phase !== "execute" && !t.interrupted && !CATALOG_BY_KEY[t.type]?.system && !/declined this task|rejected the request|does not know the model|Claude API error 4/i.test(t.error);
+    const again = !t.autoRetried && t.phase !== "execute" && !maybeLive && !t.interrupted && !CATALOG_BY_KEY[t.type]?.system && !/declined this task|rejected the request|does not know the model|Claude API error 4/i.test(t.error);
     if (again) {
       t.autoRetried = true; t.lastError = t.error; t.status = "queued"; t.finishedAt = null; t.deviceId = null; t.retryAt = now() + 10 * 60e3; t.error = "";
       logActivity("task", `"${t.title}" failed and will be tried once more in ten minutes: ${t.lastError}`, { taskId: t.id, projectId: t.projectId });
@@ -4952,7 +4994,12 @@ export async function agentOpsPost(req, body) {
     if (!d) return BAD_DEVICE;
     switch (path) {
       case "agent/hello": return agentHello(d, body);
-      case "agent/sync": return hidden([200, { ok: true, ...syncPayload() }]);
+      case "agent/sync": {
+        /* masked first, then the checksum: a confidential word inside a playbook or a guide used to make every device refuse the sync */
+        const out = hideDeep({ ok: true, ...syncPayload() });
+        out.files = out.files.map((f) => ({ ...f, sha256: sha(f.text) }));
+        return [200, out];
+      }
       case "agent/claim": return hidden(agentClaim(d));
       case "agent/usage": return agentUsage(d, body);
       case "agent/event": return agentEvent(d, body);
