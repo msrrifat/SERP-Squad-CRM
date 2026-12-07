@@ -73,7 +73,7 @@ final class DriveStore {
     private ObjectNode sent() {
         if (sent != null) return sent;
         try {
-            JsonNode j = Files.isRegularFile(listFile()) ? Json.parse(Files.readString(listFile(), StandardCharsets.UTF_8)) : null;
+            JsonNode j = Fs.isFile(listFile()) ? Json.parse(Files.readString(listFile(), StandardCharsets.UTF_8)) : null;
             sent = j != null && j.isObject() ? (ObjectNode) j : Json.obj();
         } catch (Exception e) {
             sent = Json.obj();          // unreadable: everything is sent once more, which is harmless
@@ -175,7 +175,7 @@ final class DriveStore {
             for (Path f : (Iterable<Path>) w::iterator) {
                 if (due.size() >= SEND_AT_ONCE) break;
                 String name = f.getFileName() == null ? "" : f.getFileName().toString();
-                if (!Files.isRegularFile(f) || name.startsWith(".") || name.startsWith("~$") || name.endsWith(".tmp") || name.endsWith(".part")) continue;
+                if (!Fs.isFile(f) || name.startsWith(".") || name.startsWith("~$") || name.endsWith(".tmp") || name.endsWith(".part")) continue;
                 int dot = name.lastIndexOf('.');
                 if (dot < 0 || !KINDS.contains(name.substring(dot + 1).toLowerCase())) continue;      // only the kinds of file the agent itself makes
                 if (Files.size(f) > FILE_MAX || unchanged(cat + "/" + rel(base, f), f)) continue;
@@ -206,7 +206,7 @@ final class DriveStore {
             List<Path> all = new ArrayList<>();
             w.forEach(all::add);
             for (Path f : all) {
-                if (!Files.isRegularFile(f)) continue;
+                if (!Fs.isFile(f)) continue;
                 if (unchanged(cat + "/" + rel(base, f), f)) Files.deleteIfExists(f);
             }
             /* folders left empty go too, deepest first; the top folder stays */

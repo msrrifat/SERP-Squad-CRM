@@ -27,6 +27,11 @@ Dashboard: `src/features/company/agentdash.jsx`.
 ## Install
 
 1. Put `serpsquad-agent.jar` in its own folder, for example `C:\SerpSquadAgent`.
+   Not inside OneDrive, Dropbox, Google Drive or iCloud Drive (on Windows the
+   Desktop and Documents folders often are inside OneDrive): such a program
+   uploads everything in the folder, the device key, the saved sign-ins and
+   the Chrome IDs included. The application shows a warning under Settings,
+   This computer, when its folder is in one.
 2. In the CRM open Company Settings, AI agent, Devices & updates. Register a device and copy its token. The token is shown once.
 3. In that folder run:
 
@@ -758,7 +763,15 @@ accepted from the same computer, as long as nobody started the task again.
 The restart works however the agent was started: under `run.bat` / `run.sh`
 (the shortcut and the macOS app use them) the script swaps the files; an
 agent started straight from the jar starts that script itself before it
-exits. It needs `serpsquad-agent.jar` to be in the agent's own folder.
+exits. It needs `serpsquad-agent.jar` to be in the agent's own folder, under
+exactly that name (Windows hides the `.jar` ending unless File name extensions
+is switched on, so a file shown as `serpsquad-agent` is right; one shown as
+`serpsquad-agent (1)` is not). When the name is different the message says
+which file it found and what to rename.
+
+Windows marks every file inside a OneDrive folder in a way that makes Java
+answer "not a file" for it. `Fs.isFile` accepts those files, so the program
+finds its own jar, its working documents and a media folder there as well.
 
 A jar built by hand can still be published in the CRM under Devices &
 updates.

@@ -830,6 +830,7 @@ final class Worker {
         pc.put("agentMemoryMb", Runtime.getRuntime().maxMemory() / 1048576L);
         pc.put("freeDiskGb", cfg.home.toFile().getUsableSpace() / 1073741824L);
         pc.put("workDir", cfg.home.resolve("work").toString());
+        pc.put("syncedBy", Fs.syncedBy(cfg.home));
         /* only between tasks: while one runs, its own files are being written and are nobody else's to read or tidy */
         ObjectNode saved = current == null ? Checkpoint.pending(cfg.dataDir()) : null;
         if (saved != null && current == null) pc.put("cutOff", saved.path("title").asText(""));
@@ -903,6 +904,8 @@ final class Worker {
         chat.setDaemon(true);
         chat.start();
         Log.info("SERP Squad agent " + version + " started. CRM: " + cfg.serverUrl + ". Press Ctrl+C to stop.");
+        String synced = Fs.syncedBy(cfg.home);
+        if (!synced.isEmpty()) Log.warn("This agent's folder (" + cfg.home + ") is inside " + synced + ", which uploads everything in it, the device key and the Chrome IDs included. Move the whole folder to a place that is not synced.");
         state = "idle";
         while (!Thread.currentThread().isInterrupted()) {
             long sleepMs = 60000;

@@ -79,9 +79,15 @@ final class Updater {
         if (v.equals(read(skipFile()))) { problem = "Version " + v + " could not start on this computer earlier and is not installed again by itself. Press Check for update to try it once more."; return false; }
         problem = "";
         Path self = cfg.home.resolve("serpsquad-agent.jar");
-        if (!Files.isRegularFile(self)) {
-            problem = "Version " + v + " is published, but this agent was not started from serpsquad-agent.jar in its own folder, so it cannot update itself.";
-            Log.info("Version " + v + " is published, but this agent was not started from serpsquad-agent.jar in " + cfg.home + ", so it cannot update itself.");
+        if (!Fs.isFile(self)) {
+            /* say what is there instead, so the person knows what to rename or move */
+            Path running = Fs.runningJar();
+            String found = running == null ? "it was not started from a program file"
+                : running.getParent() != null && running.getParent().equals(cfg.home.toAbsolutePath().normalize()) ? "the program file there is named \"" + running.getFileName() + "\""
+                : "it was started from a program file in another folder";
+            problem = "Version " + v + " is published, but this agent's folder has no file named serpsquad-agent.jar (" + found + "), so it cannot update itself. "
+                + "Quit the agent, name the program file in its folder exactly serpsquad-agent.jar and start it again.";
+            Log.info("Version " + v + " is published, but there is no serpsquad-agent.jar in " + cfg.home + " (" + found + (running == null ? "" : ": " + running) + "), so it cannot update itself.");
             return false;
         }
         Path part = cfg.home.resolve("serpsquad-agent-download.part");

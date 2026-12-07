@@ -236,7 +236,7 @@ final class LocalTools {
 
     private static long treeSize(Path root) {
         if (!Files.isDirectory(root)) return 0;
-        try (Stream<Path> w = Files.walk(root)) { return w.filter(Files::isRegularFile).mapToLong((f) -> { try { return Files.size(f); } catch (IOException e) { return 0; } }).sum(); } catch (IOException e) { return 0; }
+        try (Stream<Path> w = Files.walk(root)) { return w.filter(Fs::isFile).mapToLong((f) -> { try { return Files.size(f); } catch (IOException e) { return 0; } }).sum(); } catch (IOException e) { return 0; }
     }
 
     // ---------- the working folder ----------
@@ -258,7 +258,7 @@ final class LocalTools {
             try (Stream<Path> w = Files.walk(dir, 6)) {
                 for (Path f : (Iterable<Path>) w::iterator) {
                     String nm = f.getFileName().toString();
-                    if (!Files.isRegularFile(f) || nm.startsWith(".") || nm.startsWith("~$") || nm.endsWith(".tmp") || nm.endsWith(".part")) continue;
+                    if (!Fs.isFile(f) || nm.startsWith(".") || nm.startsWith("~$") || nm.endsWith(".tmp") || nm.endsWith(".part")) continue;
                     String rel = base.toAbsolutePath().normalize().relativize(f.toAbsolutePath().normalize()).toString().replace('\\', '/');
                     rows.putIfAbsent(rel, rel + "  (" + size(Files.size(f)) + ", on this computer, not in Google Drive yet)");
                 }
@@ -297,7 +297,7 @@ final class LocalTools {
     private String fileRead(String path, int from) throws IOException {
         Path f = inside(files, path);
         store.fetch("notes", files, f);
-        if (!Files.isRegularFile(f)) throw new IOException("There is no file \"" + path + "\" in the working folder.");
+        if (!Fs.isFile(f)) throw new IOException("There is no file \"" + path + "\" in the working folder.");
         if (Files.size(f) > 3_000_000) throw new IOException("That file is too large to read here.");
         return window(Files.readString(f, StandardCharsets.UTF_8), from, "call file_read again with");
     }
@@ -409,7 +409,7 @@ final class LocalTools {
     private String workRead(String name, int from) throws IOException {
         Path root = needOutput(), f = inside(root, name);
         store.fetch("documents", root, f);
-        if (!Files.isRegularFile(f)) throw new IOException("There is no working document \"" + Json.clip(name, 120) + "\". See work_files_list.");
+        if (!Fs.isFile(f)) throw new IOException("There is no working document \"" + Json.clip(name, 120) + "\". See work_files_list.");
         if (Files.size(f) > 30_000_000) throw new IOException("That file is too large to read here.");
         String e = ext(f.getFileName().toString());
         if (e.equals("xlsx")) return window(Office.asText(Office.readSheet(f)), from, "call work_file_read again with");
@@ -503,12 +503,12 @@ final class LocalTools {
             if (!driveSeen.getOrDefault(sid, Set.of()).contains(id) || !driveNames.containsKey(id)) throw new IOException("Name the file by the id resources_list showed in square brackets (list the folder first).");
             String clean = driveNames.get(id).replaceAll("[^A-Za-z0-9 ._-]", "_");
             Path to = driveCache.resolve(sid.replaceAll("[^A-Za-z0-9_-]", "")).resolve(id + "-" + clean);
-            if (!Files.isRegularFile(to) || Files.size(to) == 0) Drive.download(id, to);
+            if (!Fs.isFile(to) || Files.size(to) == 0) Drive.download(id, to);
             return to;
         }
         Path root = home(s.path("location").asText(""));
         Path f = inside(root, name);
-        if (!Files.isRegularFile(f)) throw new IOException("There is no file \"" + Json.clip(name, 120) + "\" in that source. Use the path resources_list showed.");
+        if (!Fs.isFile(f)) throw new IOException("There is no file \"" + Json.clip(name, 120) + "\" in that source. Use the path resources_list showed.");
         if (!media(f.getFileName().toString())) throw new IOException("Only pictures, video, audio and PDF files can be used from a media source.");
         if (Files.size(f) > UPLOAD_CAP) throw new IOException("That file is larger than " + size(UPLOAD_CAP) + ".");
         return f;
@@ -571,7 +571,7 @@ final class LocalTools {
         if (Repo.neverTouched(path)) throw new IOException("That file holds keys or server settings. The agent does not read such files.");
         Path f = inside(r.dir(), path);
         if (Repo.neverTouched(relative(r.dir(), f))) throw new IOException("That file holds keys or server settings. The agent does not read such files.");
-        if (!Files.isRegularFile(f)) throw new IOException("There is no file \"" + Json.clip(path, 160) + "\" in the repository. See repo_files.");
+        if (!Fs.isFile(f)) throw new IOException("There is no file \"" + Json.clip(path, 160) + "\" in the repository. See repo_files.");
         long n = Files.size(f);
         if (n > 2_000_000) throw new IOException("That file is " + size(n) + ", too large to read here.");
         byte[] bytes = Files.readAllBytes(f);
@@ -606,7 +606,7 @@ final class LocalTools {
         Path f = inside(r.dir(), p);
         if (Repo.neverWritten(relative(r.dir(), f))) throw new IOException("The agent does not write that kind of file (keys, server settings, and what decides what is installed, built or deployed). If the task needs it, say so in the report: a developer has to do it.");
         boolean existed = Files.exists(f);
-        if (existed && !Files.isRegularFile(f)) throw new IOException("That path is a folder.");
+        if (existed && !Fs.isFile(f)) throw new IOException("That path is a folder.");
         Files.createDirectories(f.getParent());
         Files.writeString(f, content, StandardCharsets.UTF_8);
         return (existed ? "Replaced " : "Created ") + p + " (" + size(Files.size(f)) + "). Not delivered yet: repo_diff, then repo_publish.";

@@ -24,7 +24,7 @@ final class AppWindow {
             "/usr/bin/microsoft-edge",
         };
         for (String c : candidates) {
-            try { if (c != null && !c.startsWith("null") && Files.isRegularFile(Paths.get(c))) return c; } catch (Exception ignored) { /* next */ }
+            try { if (c != null && !c.startsWith("null") && Fs.isFile(Paths.get(c))) return c; } catch (Exception ignored) { /* next */ }
         }
         return "";
     }

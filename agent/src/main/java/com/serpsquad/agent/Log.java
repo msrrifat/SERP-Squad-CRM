@@ -35,7 +35,7 @@ final class Log {
         try (java.util.stream.Stream<Path> files = Files.list(folder)) {
             for (Path f : (Iterable<Path>) files::iterator) {
                 try {
-                    if (!Files.isRegularFile(f)) continue;
+                    if (!Fs.isFile(f)) continue;
                     boolean big = f.getFileName().toString().endsWith(".log") && Files.size(f) > 20_000_000L;
                     if (big || Files.getLastModifiedTime(f).toMillis() < old) Files.deleteIfExists(f);
                 } catch (Exception ignored) { /* a file in use is left for the next start */ }

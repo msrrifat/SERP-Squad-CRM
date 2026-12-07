@@ -619,6 +619,7 @@
     if (u.state && u.checkedAt && (busyUpd || updAsked || Date.now() - u.checkedAt < 10 * 60000)) say("updMsg", u.detail || "", u.state === "failed" ? "no" : "ok");
     const pc = s.computer || {}, gb = (mb) => mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + " GB" : mb + " MB";
     $("pcRows").innerHTML = '<div class="row"><span>Processor</span><span>' + esc(pc.cores || "?") + ' cores</span></div><div class="row"><span>Memory</span><span>' + (pc.memoryMb ? esc(gb(pc.memoryMb)) + ' in this computer, up to ' + esc(gb(pc.agentMemoryMb || 0)) + ' for the agent program (Chrome uses its own)' : "not known") + '</span></div><div class="row"><span>Free disk space</span><span>' + esc(pc.freeDiskGb == null ? "?" : pc.freeDiskGb) + ' GB</span></div><div class="row"><span>Working folder</span><span style="word-break:break-all;text-align:right">' + esc(pc.workDir || "") + "</span></div>"
+      + (pc.syncedBy ? '<div class="banner warn" style="margin-top:8px">This agent\'s folder is inside ' + esc(pc.syncedBy) + ', which uploads everything in it: the device key, the saved sign-ins and the Chrome IDs. Quit the agent, move the whole folder to a place that is not synced (for example C:\\SERP Squad Agent) and start it again.</div>' : "")
       + (pc.cutOff ? '<div class="banner warn" style="margin-top:8px">"' + esc(pc.cutOff) + '" was cut off when this computer last stopped. The agent carries on with it as soon as the CRM confirms it is still its task.</div>' : "");
     const ssig = JSON.stringify(s.signins || []);
     if (ssig !== signSig) {

@@ -124,12 +124,12 @@ final class Taskbar {
     /** How Windows starts the agent again from a pinned button. */
     private static String relaunch(Config cfg, boolean demo) {
         Path vbs = cfg.home.resolve(Shortcuts.NAME + ".vbs");
-        if (!demo && Files.isRegularFile(vbs)) return "wscript.exe \"" + vbs.toAbsolutePath() + "\"";
+        if (!demo && Fs.isFile(vbs)) return "wscript.exe \"" + vbs.toAbsolutePath() + "\"";
         String java = ProcessHandle.current().info().command().orElse("java");
         String jar = "serpsquad-agent.jar";
         try {
             Path self = Paths.get(Taskbar.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            if (Files.isRegularFile(self)) jar = self.toAbsolutePath().toString();
+            if (Fs.isFile(self)) jar = self.toAbsolutePath().toString();
         } catch (Exception ignored) { /* the plain name */ }
         return "\"" + java + "\" -jar \"" + jar + "\"" + (demo ? " demo" : "");
     }
@@ -140,7 +140,7 @@ final class Taskbar {
         Thread t = new Thread(() -> {
             try {
                 Path icon = cfg.home.resolve("agent.ico");
-                if (!Files.isRegularFile(icon)) {
+                if (!Fs.isFile(icon)) {
                     icon = cfg.dataDir().resolve("agent.ico");
                     Files.createDirectories(cfg.dataDir());
                     Files.write(icon, AppIcon.ico());

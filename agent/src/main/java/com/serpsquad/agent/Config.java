@@ -33,7 +33,7 @@ final class Config {
         if (env != null && !env.isBlank()) return Paths.get(env).toAbsolutePath().normalize();
         try {
             Path self = Paths.get(Config.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            if (Files.isRegularFile(self)) return self.getParent().toAbsolutePath().normalize();
+            if (Fs.isFile(self)) return self.getParent().toAbsolutePath().normalize();
         } catch (Exception ignored) { /* fall through to the working directory */ }
         return Paths.get("").toAbsolutePath().normalize();
     }
@@ -111,7 +111,7 @@ final class Config {
             "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser",
         };
         for (String c : candidates) {
-            try { if (c != null && !c.startsWith("null") && Files.isRegularFile(Paths.get(c))) return c; } catch (Exception ignored) { /* next */ }
+            try { if (c != null && !c.startsWith("null") && Fs.isFile(Paths.get(c))) return c; } catch (Exception ignored) { /* next */ }
         }
         return "";
     }

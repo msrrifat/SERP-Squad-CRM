@@ -114,7 +114,7 @@ final class Shortcuts {
                because it otherwise goes on showing the one it remembers */
             Path icoPath = home.resolve("agent.ico");
             byte[] icon = AppIcon.ico();
-            boolean changed = Files.isRegularFile(icoPath) && !java.util.Arrays.equals(Files.readAllBytes(icoPath), icon);
+            boolean changed = Fs.isFile(icoPath) && !java.util.Arrays.equals(Files.readAllBytes(icoPath), icon);
             Files.write(icoPath, icon);
             if (changed) { try { new ProcessBuilder("ie4uinit.exe", "-show").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start(); } catch (Exception ignored) { /* the old picture stays until Windows refreshes by itself */ } }
         }
