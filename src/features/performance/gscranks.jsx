@@ -15,7 +15,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, Download, ExternalLink, Eye, Hash, MousePointerClick, Plus, RefreshCw, Search, Star, Target, TrendingDown, TrendingUp, Trophy, X } from "lucide-react";
-import { Card, NEG, POS, Spark, tooltipStyle } from "../../ui/primitives.jsx";
+import { Card, NEG, POS, Spark, TriArrow, tooltipStyle } from "../../ui/primitives.jsx";
 import { fmt, todayISO } from "../../lib/format.jsx";
 import { GSC_BUCKETS, GSC_GROUPS, GSC_RANGES, bucketOf, demoGscDetail, demoGscRanks, deriveRow, gscGroupFor, gscRange, periodLabel, periodName } from "../../lib/gscranks.js";
 
@@ -33,11 +33,11 @@ const posTone = (p) => (p == null ? null : p <= 3.49 ? ["#DCFCE7", "#166534"] : 
 const POS_DOMAIN = [(min) => Math.max(1, Math.floor(min - 1)), (max) => Math.ceil(max + 1)];
 
 /* a position change: positive = moved up (a smaller position number) */
-function Move({ value, size = 11 }) {
+function Move({ value, size = 12.5 }) {
   if (value == null) return <span className="text-gray-300">—</span>;
-  if (Math.abs(value) < 0.05) return <span className="ll-mono text-[11px] font-semibold text-gray-400">0</span>;
-  const up = value > 0, Icon = up ? ArrowUpRight : ArrowDownRight;
-  return <span className="ll-mono inline-flex items-center gap-0.5 font-semibold" style={{ color: up ? POS : NEG, fontSize: size }}><Icon size={size + 1} strokeWidth={2.5} />{Math.abs(value).toFixed(1)}</span>;
+  if (Math.abs(value) < 0.05) return <span className="ll-mono font-semibold text-gray-400" style={{ fontSize: size }}>0</span>;
+  const up = value > 0;
+  return <span className="ll-mono inline-flex items-center gap-1 font-semibold" style={{ color: up ? POS : NEG, fontSize: size }}><TriArrow up={up} size={Math.max(7, size - 3)} />{Math.abs(value).toFixed(1)}</span>;
 }
 function Pills({ options, value, onChange, accent, disabled = [] }) {
   return (
@@ -307,7 +307,7 @@ export function GscRankView({ project, company = null, accent = "#0E7C66", onUpd
           {/* summary */}
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
             <Kpi icon={Hash} accent={accent} label="Keywords ranking" value={fmt(dL?.ranking || 0)} delta={dC && <NumDelta cur={dL.ranking} prev={dC.ranking} />} sub={`${labels[L]?.top || ""} ${cmpName}`} />
-            <Kpi icon={Target} accent={accent} label="Average position" value={fmtPos(tL?.position ?? null)} delta={tC?.position != null && tL?.position != null ? <Move value={Math.round((tC.position - tL.position) * 10) / 10} /> : null} sub={cmpName} />
+            <Kpi icon={Target} accent={accent} label="Average position" value={fmtPos(tL?.position ?? null)} delta={tC?.position != null && tL?.position != null ? <Move value={Math.round((tC.position - tL.position) * 10) / 10} size={11} /> : null} sub={cmpName} />
             <Kpi icon={Trophy} accent={accent} label="In the top 3" value={fmt(dL?.top3 || 0)} delta={dC && <NumDelta cur={dL.top3} prev={dC.top3} />} sub={cmpName} />
             <Kpi icon={TrendingUp} accent={accent} label="In the top 10" value={fmt((dL?.top3 || 0) + (dL?.top10 || 0))} delta={dC && <NumDelta cur={dL.top3 + dL.top10} prev={dC.top3 + dC.top10} />} sub={cmpName} />
             <Kpi icon={MousePointerClick} accent={accent} label="Clicks" value={fmt(tL?.clicks || 0)} delta={tC && <NumDelta cur={rate(tL.clicks, periods[L])} prev={rate(tC.clicks, periods[C])} pct />} sub={perDay ? `so far · per day ${cmpName}` : cmpName} />
@@ -406,9 +406,9 @@ export function GscRankView({ project, company = null, accent = "#0E7C66", onUpd
             </div>
             {/* the table scrolls inside its own box, so the dates stay in view */}
             <div className="max-h-[72vh] overflow-auto">
-              <table className="w-full border-separate border-spacing-0 text-left text-[12px]">
+              <table className="w-full border-separate border-spacing-0 text-left text-[13px]">
                 <thead>
-                  <tr className="text-[10.5px] uppercase tracking-wide text-gray-400">
+                  <tr className="text-[11px] uppercase tracking-wide text-gray-400">
                     <Th k="q" defDir="asc" className="left-0 !z-30 min-w-56 pl-3">Keyword</Th>
                     <Th k="latest" defDir="asc" className="text-right" title="The latest position the keyword had impressions at">Latest</Th>
                     <Th k="change" className="text-right" title={basis === "first" ? "Latest position against the first one in the range" : `Latest position against the one before it`}>Change</Th>
@@ -439,7 +439,7 @@ export function GscRankView({ project, company = null, accent = "#0E7C66", onUpd
                             {r.d.status === "lost" && <span className="ll-mono rounded bg-gray-100 px-1 text-[8.5px] font-bold text-gray-400" title="No impressions in the latest period">NO RECENT</span>}
                           </span>
                         </td>
-                        <td className="border-t border-gray-100 px-2 py-1.5 text-right">{r.d.latest == null ? <span className="text-gray-300">—</span> : <span className="ll-mono inline-block min-w-9 rounded px-1.5 py-0.5 text-center text-[11.5px] font-semibold" style={{ background: posTone(r.d.latest)[0], color: posTone(r.d.latest)[1] }}>{fmtPos(r.d.latest)}</span>}</td>
+                        <td className="border-t border-gray-100 px-2 py-1.5 text-right">{r.d.latest == null ? <span className="text-gray-300">—</span> : <span className="ll-mono inline-block min-w-10 rounded px-1.5 py-0.5 text-center text-[13px] font-semibold" style={{ background: posTone(r.d.latest)[0], color: posTone(r.d.latest)[1] }}>{fmtPos(r.d.latest)}</span>}</td>
                         <td className="border-t border-gray-100 px-2 py-1.5 text-right"><Move value={r.d.change} /></td>
                         <td className="ll-mono border-t border-gray-100 px-2 py-1.5 text-right text-gray-500">{fmtPos(r.d.best)}</td>
                         <td className="ll-mono border-t border-gray-100 px-2 py-1.5 text-right text-gray-700">{fmt(r.d.clicks)}</td>
@@ -453,9 +453,9 @@ export function GscRankView({ project, company = null, accent = "#0E7C66", onUpd
                           return (
                             <td key={periods[k].key} className="border-l border-t border-gray-100 px-1 py-1 text-center" title={r.p[k] == null ? `${periodName(periods[k], g)}: no impressions` : `${periodName(periods[k], g)}: position ${fmtPos(r.p[k])} · ${fmt(r.c[k] || 0)} clicks · ${fmt(r.i[k] || 0)} impressions`}>
                               {v == null ? <span className="text-gray-200">—</span>
-                                : <span className="ll-mono inline-flex min-w-10 items-center justify-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-semibold" style={tone ? { background: tone[0], color: tone[1] } : { color: "#374151" }}>
+                                : <span className="ll-mono inline-flex min-w-11 items-center justify-center gap-0.5 rounded px-1 py-0.5 text-[12px] font-semibold" style={tone ? { background: tone[0], color: tone[1] } : { color: "#374151" }}>
                                     {metric === "position" ? fmtPos(v) : metric === "ctr" ? fmtPct(v) : fmt(v)}
-                                    {arrow != null && <span style={{ color: arrow ? POS : NEG, fontSize: 8 }}>{arrow ? "▲" : "▼"}</span>}
+                                    {arrow != null && <span style={{ color: arrow ? POS : NEG }}><TriArrow up={arrow} size={7} /></span>}
                                   </span>}
                             </td>
                           );

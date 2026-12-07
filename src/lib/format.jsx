@@ -41,6 +41,19 @@ export const relTime = (ts) => {
   return Math.floor(h / 24) + "d ago";
 };
 
+/* "9 minutes ago" from an age in milliseconds; a date once it is over a month */
+export const agoText = (ms, at = null) => {
+  if (ms == null || !isFinite(ms)) return "";
+  const min = Math.floor(Math.max(0, ms) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} hour${h === 1 ? "" : "s"} ago`;
+  const d = Math.floor(h / 24);
+  if (d <= 30 || !at) return `${d} day${d === 1 ? "" : "s"} ago`;
+  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+};
+
 export const uid = () => "b" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
 export const todayISO = () => isoDate(new Date());
 export const fmtDay = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("en", { month: "short", day: "numeric" }) : "—");

@@ -15,7 +15,7 @@ import { HandCoins,
   Rocket, Share2, Lock, Send, ImagePlus, List, ListOrdered, Quote, Facebook, Instagram, Linkedin, Twitter, Youtube, Music2, Pin,
   PanelLeftClose, PanelLeftOpen,
 } from "lucide-react";
-import { Ava, AvaMaskCtx, BrandMark, Card, DarkToggle, FONT_CSS, Labeled, LogoUpload, ProjectMark, SaveBar, Toggle, inputCls, useDraft } from "../../ui/primitives.jsx";
+import { Ava, AvaMaskCtx, BrandMark, Card, DarkToggle, FONT_CSS, Labeled, LogoUpload, ProjectMark, SaveBar, Toggle, WIDE_PAGE, inputCls, useDraft } from "../../ui/primitives.jsx";
 import { DEFAULT_RANGE, useMonthGrid } from "../../lib/months.jsx";
 import { GbpView, NAV, OverviewView, RankTrackingView, WebsitePerformanceView } from "../performance/views.jsx";
 import { ProjectManagementView } from "../pm/board.jsx";
@@ -690,7 +690,7 @@ export function ClientPortal({ client, company, affiliate = null, dark, setDark,
           )}
         </div>
 
-        <div className="mx-auto max-w-6xl p-5">
+        <div className={"mx-auto p-5 " + WIDE_PAGE}>
           {!project && (
             <Card className="p-10 text-center text-[13px] text-gray-400">
               No projects have been shared with your account yet — please contact your SEO team.

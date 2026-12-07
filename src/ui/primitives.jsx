@@ -70,14 +70,28 @@ export function Delta({ pct, invert = false, suffix = "%" }) {
     </span>
   );
 }
-export function PosChange({ value }) {
-  if (value == null) return <span className="text-gray-300">—</span>;
-  if (value === 0) return <span className="ll-mono text-xs font-semibold text-gray-400">0</span>;
-  const up = value > 0;
-  const Icon = up ? ArrowUpRight : ArrowDownRight;
+/* the width of a dashboard page: the full screen, stopped only on ultrawide
+   monitors. Tailwind needs the class written out in full to generate it. */
+export const WIDE_PAGE = "w-full max-w-[2400px]";
+/* a solid up / down triangle, the mark every rank table uses for a change */
+export function TriArrow({ up, size = 8 }) {
   return (
-    <span className="ll-mono inline-flex items-center gap-0.5 text-xs font-semibold" style={{ color: up ? POS : NEG }}>
-      <Icon size={13} strokeWidth={2.5} />{Math.abs(value)}
+    <svg width={size} height={Math.round(size * 0.85)} viewBox="0 0 8 7" aria-hidden="true" className="shrink-0">
+      <path d={up ? "M4 0 8 7H0z" : "M0 0h8L4 7z"} fill="currentColor" />
+    </svg>
+  );
+}
+/* a change in position: positive = moved up (green triangle up), negative =
+   moved down (red triangle down), 0 = no change, null = nothing to compare */
+export function PosChange({ value, big = false }) {
+  const size = big ? "text-[14px]" : "text-xs";
+  if (value == null) return <span className="text-gray-300">—</span>;
+  if (value === 0) return <span className={`ll-mono ${size} font-semibold text-gray-400`} title="No change">0</span>;
+  const up = value > 0, n = Math.abs(value);
+  return (
+    <span className={`ll-mono inline-flex items-center gap-1 ${size} font-semibold`} style={{ color: up ? POS : NEG }}
+      title={`${up ? "Up" : "Down"} ${n} position${n === 1 ? "" : "s"}`}>
+      <TriArrow up={up} size={big ? 9 : 8} />{n}
     </span>
   );
 }
@@ -96,13 +110,13 @@ export function Spark({ values, invert = false, color = "#0E7C66", w = 88, h = 2
     </svg>
   );
 }
-export function RankChip({ pos, muted = false }) {
+export function RankChip({ pos, muted = false, big = false }) {
   if (pos == null) return <span className="text-gray-300">—</span>;
   const tone = muted
     ? { bg: "#F1F5F9", fg: "#64748B" }
     : pos <= 3 ? { bg: "#DCFCE7", fg: "#166534" } : pos <= 10 ? { bg: "#FEF9C3", fg: "#854D0E" } : { bg: "#F1F5F9", fg: "#475569" };
   return (
-    <span className="ll-mono inline-flex min-w-10 items-center justify-center rounded-md px-2 py-0.5 text-sm font-semibold" style={{ background: tone.bg, color: tone.fg }}>
+    <span className={"ll-mono inline-flex items-center justify-center rounded-md px-2 py-0.5 font-semibold " + (big ? "min-w-11 text-[15px]" : "min-w-10 text-sm")} style={{ background: tone.bg, color: tone.fg }}>
       {pos > 100 ? "100+" : "#" + pos}
     </span>
   );

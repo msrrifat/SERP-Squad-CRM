@@ -16,7 +16,7 @@ import { HandCoins,
   PanelLeftClose, PanelLeftOpen,
 } from "lucide-react";
 import { AddClientModal, AddProjectModal, ClientSettingsModal, ProjectSettingsModal } from "./features/clients/modals.jsx";
-import { Ava, BrandMark, DarkToggle, DialogHost, FONT_CSS, GoTopButton, Modal, ProjectMark, setAvaDirectory } from "./ui/primitives.jsx";
+import { Ava, BrandMark, DarkToggle, DialogHost, FONT_CSS, GoTopButton, Modal, ProjectMark, setAvaDirectory, WIDE_PAGE } from "./ui/primitives.jsx";
 import { DEFAULT_RANGE, useMonthGrid } from "./lib/months.jsx";
 import { useScanJobs } from "./lib/scanjobs.js";
 import { GbpView, NAV, NoDataPanel, OverviewView, RankTrackingView, WebsitePerformanceView } from "./features/performance/views.jsx";
@@ -1937,11 +1937,12 @@ export default function App() {
           )}
         </div>
 
-        {/* the Optimization Studio hosts real working tables (posts plan, site
-            architecture) — on big monitors the 6xl cap left half the screen as
-            dead margin while columns sat at their minimum widths; the studio
-            gets the room, every other section keeps its reading width */}
-        <div className={"mx-auto p-5 " + (activeSection === "optimization" ? "max-w-[1560px]" : "max-w-6xl")}>
+        {/* every section uses the width of the screen: the tabs hold working
+            tables (rank trackers, posts plan, site architecture, task lists)
+            and a fixed 6xl column left half of a big monitor as dead margin.
+            WIDE_PAGE only stops the page on very wide (ultrawide) screens;
+            pages that read better narrow set their own width inside. */}
+        <div className={"mx-auto p-5 " + WIDE_PAGE}>
           {!project && (
             <div className="ll-fade mx-auto mt-10 max-w-lg rounded-2xl border border-gray-200 bg-white p-8 text-center">
               <div className="ll-display text-[18px] font-bold">Welcome to {company.name}</div>

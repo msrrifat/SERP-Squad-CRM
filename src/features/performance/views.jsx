@@ -15,7 +15,7 @@ import { ALL_CITIES, COUNTRY_LABEL, cityKey, cityLabel, urlSlug } from "../../li
 import { unwrapGoogleUrl } from "../../lib/dataforseo.js";
 import { LABELS, rangeIdx } from "../../lib/months.jsx";
 import { avgPosDaysAgo } from "../../data/gen.js";
-import { fmt, pctDelta } from "../../lib/format.jsx";
+import { agoText, fmt, pctDelta } from "../../lib/format.jsx";
 import { GoogleLiveData, useGoogleLive, useGscSocial, GSC_SOCIAL, halfDelta, dayLabel, makeVis } from "./googlelive.jsx";
 import { startScanJob, clearScanJob, useScanJobs } from "../../lib/scanjobs.js";
 import { hashStr, mulberry32 } from "../../lib/rng.js";
@@ -862,8 +862,31 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
     return cur > 1 ? cur - 1 : cur;                             // slipped → ▼ (or flat at #1)
   };
 
+  /* ---- Last updated: when this keyword's position was last checked.
+     Real projects read the scan log (the newest scan, or the stamp the scan
+     left on the entry). Demo projects have no scans, so they show a fixed
+     made-up age per keyword; a demo rerun then shows its real time.
+     `now` ticks once a minute so "9 minutes ago" keeps counting. ---- */
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const i = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(i); }, []);
+  const lastScanOf = (t) => {
+    let at = +t.lastScanAt || 0;
+    for (const sc of t.scans || []) if (+sc.t > at) at = +sc.t;
+    return at || null;
+  };
+  /* { at, age, demo } — age in ms; null when the keyword was never checked */
+  const updatedOf = (t) => {
+    const at = lastScanOf(t);
+    if (at) return { at, age: Math.max(0, now - at), demo: false };
+    if (project.demoMode === false || t.stats.cur == null) return null;
+    const r = mulberry32(hashStr("upd|" + t.id));
+    return { at: null, age: (4 + Math.floor(r() * 56)) * 60000, demo: true };
+  };
+  /* a recurring keyword that has not been checked for twice its interval */
+  const overdue = (t, u) => !u.demo && !t.paused && t.reportingType === "Recurring" && t.rerunDays > 0 && u.age > (t.rerunDays * 2 + 1) * 864e5;
+
   /* column visibility — the "View" menu top-right; persisted per browser */
-  const COLS = [["volume", "Volume"], ["strend", "Search trend"], ["start", "Start"], ["current", "Current (web)"], ["map", "Map pack"], ["ai", "AI Overview"], ["changes", "Change columns"], ["life", "Lifetime"], ["url", "Ranking URL"]];
+  const COLS = [["volume", "Volume"], ["strend", "Search trend"], ["start", "Start"], ["current", "Current (web)"], ["map", "Map pack"], ["ai", "AI Overview"], ["changes", "Change columns"], ["life", "Lifetime"], ["url", "Ranking URL"], ["updated", "Last updated"]];
   const [cols, setCols] = useState(() => { try { return JSON.parse(localStorage.getItem("ss_rank_cols") || "{}"); } catch { return {}; } });
   const colOn = (k) => cols[k] !== false;
   const toggleCol = (k) => setCols((c) => { const n = { ...c, [k]: !(c[k] !== false) }; try { localStorage.setItem("ss_rank_cols", JSON.stringify(n)); } catch { /* private mode */ } return n; });
@@ -883,7 +906,7 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
     if (colsOpen) { setColsOpen(false); return; }
     const r = colsBtnRef.current?.getBoundingClientRect();
     if (r) {
-      const h = 40 + 9 * 32;                                   // header + one row per column
+      const h = 40 + COLS.length * 32;                         // header + one row per column
       const left = Math.max(8, Math.min(r.left, window.innerWidth - COLS_MENU_W - 8));
       const below = r.bottom + 4;
       /* below the button when it fits; otherwise above it, anchored by the
@@ -906,11 +929,11 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("resize", close); window.removeEventListener("scroll", onScroll, true); window.removeEventListener("keydown", onKey); };
   }, [colsOpen]);
-  const visColCount = 3 + ["volume", "strend", "start", "current", "map", "ai", "life", "url"].filter(colOn).length + (colOn("changes") ? DELTA_DAYS.length : 0);
+  const visColCount = 3 + ["volume", "strend", "start", "current", "map", "ai", "life", "url", "updated"].filter(colOn).length + (colOn("changes") ? DELTA_DAYS.length : 0);
 
   /* column sorting — defaults to best current positions on top */
   const [sort, setSort] = useState({ key: "cur", dir: "asc" });
-  const sortVal = (t) => (sort.key === "keyword" ? t.keyword.toLowerCase() : sort.key === "volume" ? svOf(t)?.v : sort.key === "map" ? mapOf(t) : sort.key === "ai" ? aiOf(t) : sort.key.startsWith("dd") ? deltaFor(t, +sort.key.slice(2)) : t.stats[sort.key]);
+  const sortVal = (t) => (sort.key === "keyword" ? t.keyword.toLowerCase() : sort.key === "volume" ? svOf(t)?.v : sort.key === "map" ? mapOf(t) : sort.key === "ai" ? aiOf(t) : sort.key === "updated" ? updatedOf(t)?.age : sort.key.startsWith("dd") ? deltaFor(t, +sort.key.slice(2)) : t.stats[sort.key]);
   const rows = tracking.filter((t) =>
     (cityFilter === "All cities" || cityLabel(t.city) === cityFilter) &&
     (!search.trim() || t.keyword.toLowerCase().includes(search.trim().toLowerCase()))
@@ -1320,9 +1343,9 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
           )}
           {tab === "live" && (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-[13px]">
+            <table className="w-full text-left text-[14px]">
               <thead>
-                <tr className="border-b border-gray-100 text-[10px] uppercase tracking-wider text-gray-400">
+                <tr className="border-b border-gray-100 text-[11px] uppercase tracking-wider text-gray-400">
                   <th className="px-4 py-3 no-print">
                     <input type="checkbox" checked={allSelected} onChange={toggleAll}
                       className="h-4 w-4 cursor-pointer rounded" style={{ accentColor: accent }} />
@@ -1337,6 +1360,7 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                   {colOn("changes") && DELTA_DAYS.map((d) => <SortTh key={d} k={"dd" + d} defDir="desc">{d}d</SortTh>)}
                   {colOn("life") && <SortTh k="life" defDir="desc">Lifetime</SortTh>}
                   {colOn("url") && <th className="px-3 py-3 font-semibold">Ranking URL</th>}
+                  {colOn("updated") && <SortTh k="updated" className="whitespace-nowrap px-3 py-3">Last updated</SortTh>}
                   <th className="px-3 py-3 no-print"></th>
                 </tr>
               </thead>
@@ -1367,7 +1391,7 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                           </button>
                         )}
                       </div>
-                      {!clientView && <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-gray-400">
+                      {!clientView && <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-gray-400 min-[1800px]:flex-nowrap min-[1800px]:whitespace-nowrap">
                         <span className="inline-flex items-center gap-1"><MapPin size={11} />{cityLabel(t.city)}</span>
                         <span className="inline-flex items-center gap-1">{t.device === "Mobile" ? <Smartphone size={11} /> : <Monitor size={11} />}{t.device}</span>
                         <span className="inline-flex items-center gap-1"><Search size={11} />{t.engine}</span>
@@ -1388,10 +1412,10 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                           {mo.map((m, i) => <span key={i} className="w-[4px] rounded-sm" style={{ height: `${Math.max(12, (m.v / max) * 100)}%`, background: accent + "99" }} />)}
                         </span>; })()}
                     </td>}
-                    {colOn("start") && <td className={`px-3 ${rowPy}`}><RankChip pos={t.stats.start} muted /></td>}
+                    {colOn("start") && <td className={`px-3 ${rowPy}`}><RankChip pos={t.stats.start} muted big /></td>}
                     {colOn("current") && <td className={`px-3 ${rowPy}`}>
                       <span className="inline-flex items-center gap-1" title="Website (organic) position">
-                        <Globe size={11} className="shrink-0 text-gray-400" /><RankChip pos={t.stats.cur} />
+                        <Globe size={11} className="shrink-0 text-gray-400" /><RankChip pos={t.stats.cur} big />
                       </span>
                     </td>}
                     {colOn("map") && <td className={`px-3 ${rowPy}`}>
@@ -1399,7 +1423,7 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                         <span className="inline-flex items-center gap-1" title={mp ? `In Google's local map pack at position ${mp}${pv === null ? " — newly entered" : pv != null && pv !== mp ? ` (was #${pv} last scan)` : ""}` : t.packShown ? "Google shows a map pack for this search — the business isn't in it" : "No map-pack data yet — appears on the next scan"}>
                           <MapPin size={11} className={mp ? "shrink-0 text-emerald-600" : "shrink-0 text-gray-300"} />
                           {mp
-                            ? <span className="relative inline-flex"><span className="ll-mono inline-flex min-w-8 items-center justify-center rounded-md bg-emerald-100 px-1.5 py-0.5 text-[12.5px] font-semibold text-emerald-700">#{mp}</span><FeatBadge cur={mp} prev={pv} /></span>
+                            ? <span className="relative inline-flex"><span className="ll-mono inline-flex min-w-8 items-center justify-center rounded-md bg-emerald-100 px-1.5 py-0.5 text-[13.5px] font-semibold text-emerald-700">#{mp}</span><FeatBadge cur={mp} prev={pv} /></span>
                             : <span className="text-gray-300">—</span>}
                         </span>
                       ); })()}
@@ -1409,17 +1433,25 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                         <span className="inline-flex items-center gap-1" title={ai ? `Cited by Google's AI Overview — source #${ai}${pv === null ? " — newly cited" : pv != null && pv !== ai ? ` (was #${pv} last scan)` : ""}` : t.aiShown ? (t.aiRefs ? `Google shows an AI Overview for this search citing ${t.aiRefs} source${t.aiRefs === 1 ? "" : "s"} — this site isn't among them` : "Google shows an AI Overview for this search, but its sources weren't captured — rerun the scan to load them") : "No AI Overview captured for this search yet"}>
                           <Sparkles size={11} className={ai ? "shrink-0 text-violet-600" : "shrink-0 text-gray-300"} />
                           {ai
-                            ? <span className="relative inline-flex"><span className="ll-mono inline-flex min-w-8 items-center justify-center rounded-md bg-violet-100 px-1.5 py-0.5 text-[12.5px] font-semibold text-violet-700">#{ai}</span><FeatBadge cur={ai} prev={pv} /></span>
+                            ? <span className="relative inline-flex"><span className="ll-mono inline-flex min-w-8 items-center justify-center rounded-md bg-violet-100 px-1.5 py-0.5 text-[13.5px] font-semibold text-violet-700">#{ai}</span><FeatBadge cur={ai} prev={pv} /></span>
                             : <span className="text-gray-300">—</span>}
                         </span>
                       ); })()}
                     </td>}
-                    {colOn("changes") && DELTA_DAYS.map((d) => <td key={d} className={`px-3 ${rowPy}`}><PosChange value={deltaFor(t, d)} /></td>)}
-                    {colOn("life") && <td className={`px-3 ${rowPy}`}><PosChange value={t.stats.life} /></td>}
-                    {colOn("url") && <td className={`max-w-44 truncate px-3 ${rowPy} text-[12px]`} title={t.url || ""}>
+                    {colOn("changes") && DELTA_DAYS.map((d) => <td key={d} className={`px-3 ${rowPy}`}><PosChange value={deltaFor(t, d)} big /></td>)}
+                    {colOn("life") && <td className={`px-3 ${rowPy}`}><PosChange value={t.stats.life} big /></td>}
+                    {colOn("url") && <td className={`max-w-56 truncate px-3 ${rowPy} text-[13px]`} title={t.url || ""}>
                       {t.url
                         ? <a href={unwrapGoogleUrl(t.url)} target="_blank" rel="noopener noreferrer" className="ll-mono hover:underline" style={{ color: accent }}>{urlSlug(unwrapGoogleUrl(t.url))}</a>
                         : <span className="text-[11px] text-gray-300">{t.stats.cur == null ? "not scanned yet" : "not in top 100"}</span>}
+                    </td>}
+                    {colOn("updated") && <td className={`whitespace-nowrap px-3 ${rowPy} text-[13px]`}>
+                      {(() => { const u = updatedOf(t);
+                        if (!u) return <span className="text-[11px] text-gray-300" title="This keyword has not been checked yet">not scanned yet</span>;
+                        const late = overdue(t, u);
+                        const when = u.at ? new Date(u.at).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+                        return <span className={late ? "font-medium text-amber-600" : "text-gray-500"}
+                          title={u.demo ? "Demo data" : late ? `Last checked ${when}. This keyword is set to be checked every ${t.rerunDays} day${t.rerunDays === 1 ? "" : "s"} and is overdue.` : `Last checked ${when}`}>{agoText(u.age, u.at)}</span>; })()}
                     </td>}
                     <td className={`px-3 ${rowPy} no-print`}>
                       {!readOnly && <button onClick={() => askDelete(`the keyword "${t.keyword}"`).then((ok) => { if (ok) onDelete(t.id); })} className="rounded-md p-1 text-gray-300 hover:bg-red-50 hover:text-red-500"><Trash2 size={14} /></button>}
@@ -1434,9 +1466,9 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
           {/* ranking history: the table exactly as it was on the selected scan date */}
           {tab === "history" && (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-[13px]">
+            <table className="w-full text-left text-[14px]">
               <thead>
-                <tr className="border-b border-gray-100 text-[10px] uppercase tracking-wider text-gray-400">
+                <tr className="border-b border-gray-100 text-[11px] uppercase tracking-wider text-gray-400">
                   <th className="px-5 py-3 font-semibold">Keyword</th>
                   <th className="px-3 py-3 font-semibold">Position on {activeDay || "—"}</th>
                   <th className="px-3 py-3 font-semibold">vs previous scan</th>
@@ -1454,16 +1486,16 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                   <tr key={t.id} className="border-b border-gray-50 align-top hover:bg-gray-50/60">
                     <td className="px-5 py-3">
                       <div className="font-medium text-gray-800">{t.keyword}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-gray-400">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-gray-400">
                         <span className="inline-flex items-center gap-1"><MapPin size={11} />{cityLabel(t.city)}</span>
                         <span className="inline-flex items-center gap-1">{t.device === "Mobile" ? <Smartphone size={11} /> : <Monitor size={11} />}{t.device}</span>
                         <span className="inline-flex items-center gap-1"><Search size={11} />{t.engine}</span>
                       </div>
                     </td>
-                    <td className="px-3 py-3"><RankChip pos={t.hist.p} /></td>
-                    <td className="px-3 py-3"><PosChange value={t.histChange} /></td>
-                    <td className="ll-mono px-3 py-3 text-[11.5px] text-gray-500">{new Date(t.hist.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
-                    <td className="max-w-44 truncate px-3 py-3 text-[12px]" title={t.hist.u || ""}>
+                    <td className="px-3 py-3"><RankChip pos={t.hist.p} big /></td>
+                    <td className="px-3 py-3"><PosChange value={t.histChange} big /></td>
+                    <td className="ll-mono px-3 py-3 text-[12.5px] text-gray-500">{new Date(t.hist.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                    <td className="max-w-56 truncate px-3 py-3 text-[13px]" title={t.hist.u || ""}>
                       {t.hist.u
                         ? <a href={t.hist.u} target="_blank" rel="noopener noreferrer" className="ll-mono hover:underline" style={{ color: accent }}>{urlSlug(t.hist.u)}</a>
                         : <span className="text-[11px] text-gray-300">{t.hist.p != null && t.hist.p <= 100 ? "—" : "not in top 100"}</span>}
@@ -1515,9 +1547,9 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                       )}
                     </div>
                     {open && (
-                      <table className="w-full text-left text-[12.5px]">
+                      <table className="w-full text-left text-[13.5px]">
                         <thead>
-                          <tr className="border-b border-gray-100 text-[9.5px] uppercase tracking-wider text-gray-400">
+                          <tr className="border-b border-gray-100 text-[10.5px] uppercase tracking-wider text-gray-400">
                             <th className="px-4 py-2 font-semibold">Keyword</th>
                             <th className="px-3 py-2 font-semibold">Current</th>
                             <th className="px-3 py-2 font-semibold">Lifetime</th>
@@ -1530,10 +1562,10 @@ export function RankTrackingView({ project, tracking, dfsConnected, accent, onAd
                           {arr.map((t) => (
                             <tr key={t.id} className="border-b border-gray-50 hover:bg-gray-50/60">
                               <td className="px-4 py-2 font-medium text-gray-800">{t.keyword}</td>
-                              <td className="px-3 py-2"><RankChip pos={t.stats.cur} /></td>
-                              <td className="px-3 py-2"><PosChange value={t.stats.life} /></td>
-                              <td className="px-3 py-2 text-[11px] text-gray-500">{t.device}</td>
-                              <td className="px-3 py-2 text-[11px] text-gray-500">{t.reportingType === "Recurring" ? `every ${t.rerunDays}d` : "one time"}</td>
+                              <td className="px-3 py-2"><RankChip pos={t.stats.cur} big /></td>
+                              <td className="px-3 py-2"><PosChange value={t.stats.life} big /></td>
+                              <td className="px-3 py-2 text-[12px] text-gray-500">{t.device}</td>
+                              <td className="px-3 py-2 text-[12px] text-gray-500">{t.reportingType === "Recurring" ? `every ${t.rerunDays}d` : "one time"}</td>
                               <td className="px-3 py-2 no-print">
                                 {!readOnly && <button onClick={() => askDelete(`the keyword "${t.keyword}"`).then((ok) => { if (ok) onDelete(t.id); })} className="rounded-md p-1 text-gray-300 hover:bg-red-50 hover:text-red-500"><Trash2 size={13} /></button>}
                               </td>
