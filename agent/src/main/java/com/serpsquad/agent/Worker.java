@@ -328,9 +328,88 @@ final class Worker {
         Path dir = profiles.dir(id);
         if (dir == null) throw new IllegalStateException("This computer does not have Chrome ID " + id + ".");
         Files.createDirectories(dir);
-        new ProcessBuilder(chrome, "--user-data-dir=" + dir.toAbsolutePath(), "--no-first-run", "--no-default-browser-check", url == null || url.isBlank() ? "https://accounts.google.com/" : url)
+        Process opened = new ProcessBuilder(chrome, "--user-data-dir=" + dir.toAbsolutePath(), "--no-first-run", "--no-default-browser-check", url == null || url.isBlank() ? "https://accounts.google.com/" : url)
             .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        watchSignIn(id, dir, opened);
         poke();
+    }
+
+    // ---------- is a Chrome ID signed in? ----------
+
+    private final java.util.Set<String> profileChecks = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
+    private final java.util.Set<String> watched = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * A person is signing in to this Chrome ID in the window that was just
+     * opened. When they close it, look whether the sign-in is there, so the
+     * list of Chrome IDs can say "Signed in" by itself.
+     */
+    private void watchSignIn(String id, Path dir, Process opened) {
+        if (!watched.add(id)) return;       // already waiting for this one's window to close
+        Thread t = new Thread(() -> {
+            try {
+                long started = System.currentTimeMillis();
+                opened.waitFor(8, TimeUnit.HOURS);
+                /* Chrome hands over to a window that is already open with this profile and ends at once: then the lock
+                   file says when that window is closed. Either way, give Chrome a moment to write the sign-in to disk. */
+                boolean handedOver = System.currentTimeMillis() - started < 4000;
+                long until = System.currentTimeMillis() + (handedOver ? 8L * 3600000 : 20000);
+                Thread.sleep(1500);
+                while (Profiles.inUse(dir) && System.currentTimeMillis() < until) Thread.sleep(2000);
+                if (profiles.dir(id) != null && !Profiles.inUse(dir)) requestProfileCheck(id);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable ignored) {
+                /* the Check button still works */
+            } finally {
+                watched.remove(id);
+            }
+        }, "sign-in-watch-" + id);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Ask for a look at whether a Chrome ID is signed in. It happens on the working thread, so never while a task uses a browser. */
+    void requestProfileCheck(String id) {
+        Path dir = profiles.dir(id);
+        if (dir == null) throw new IllegalStateException("This computer does not have Chrome ID " + id + ".");
+        if (!Files.isDirectory(dir)) throw new IllegalStateException("Nobody has signed in to this Chrome ID yet. Press Sign in first.");
+        if (Profiles.inUse(dir)) throw new IllegalStateException("A Chrome window with this Chrome ID is open. Close it; the sign-in is checked when it has closed.");
+        profiles.checking(id, true);
+        profileChecks.add(id);
+        poke();
+    }
+
+    /** The looks that were asked for: open the Chrome ID at Google's account address and note where the browser ends up. No Claude call. */
+    private void runProfileChecks() {
+        while (true) {
+            String id;
+            synchronized (profileChecks) {
+                java.util.Iterator<String> it = profileChecks.iterator();
+                if (!it.hasNext()) return;
+                id = it.next();
+                it.remove();
+            }
+            String before = state;
+            Browser b = null;
+            try {
+                Path dir = profiles.dir(id);
+                if (dir == null) continue;
+                if (Profiles.inUse(dir)) { profiles.googleResult(id, "error", "", "A Chrome window with this Chrome ID was open, so it could not be checked. Close it and press Check."); continue; }
+                state = "working: checking the sign-in of Chrome ID " + id;
+                Log.info("Checking whether Chrome ID " + id + " is signed in.");
+                b = new Browser(dir, profiles.port(id), chromePath(), cfg.headless, Browser.onlyHosts(List.of("google.com")), false, cfg.home.resolve("logs").resolve("chrome-" + id + ".log"));
+                ObjectNode r = b.googleAccount();
+                profiles.googleResult(id, r.path("state").asText("error"), r.path("account").asText(""), r.path("detail").asText(""));
+                Log.info("  result: " + ("ok".equals(r.path("state").asText()) ? "signed in" : r.path("state").asText()) + ". " + r.path("detail").asText(""));
+            } catch (Throwable e) {
+                profiles.googleResult(id, "error", "", "The check could not run: " + e.getClass().getSimpleName());
+            } finally {
+                if (b != null) { try { b.close(); } catch (Throwable ignored) { /* closed with the program at the latest */ } }
+                profiles.checking(id, false);
+                state = before;
+            }
+        }
     }
 
     // ---------- live chat ----------
@@ -548,6 +627,7 @@ final class Worker {
                 b = new Browser(dir, profiles.port(id), chromePath(), cfg.headless, Browser.onlyHosts(hosts), false, cfg.home.resolve("logs").resolve("chrome-" + id + ".log"));
                 ObjectNode r = b.check(c.path("url").asText(""));
                 body.setAll(r);
+                profiles.siteResult(id, c.path("url").asText(""), r.path("state").asText(""));      // the list of Chrome IDs on this computer shows it too
                 Log.info("  result: " + r.path("state").asText() + ". " + r.path("detail").asText(""));
             } catch (Browser.BrowserException e) {
                 body.put("state", "error").put("detail", Json.clip(e.getMessage(), 280));
@@ -773,7 +853,7 @@ final class Worker {
         ch.put("found", !chrome.isBlank());
         ch.put("path", chrome);
         ch.put("googleProfile", profiles.size() > 0);
-        s.set("profiles", profiles.view());
+        s.set("profiles", profiles.status());
         long startOfDay = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
         long tokens = 0;
         int done = 0;
@@ -826,6 +906,7 @@ final class Worker {
         state = "idle";
         while (!Thread.currentThread().isInterrupted()) {
             long sleepMs = 60000;
+            runProfileChecks();         // a Chrome ID somebody just signed in to: look whether the sign-in is there
             if (!configured()) {
                 state = "not connected";
                 sleep(5000);

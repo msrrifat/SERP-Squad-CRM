@@ -99,6 +99,10 @@ final class Demo {
         String[] p = v.trim().split("\\.");
         try { return p[0] + "." + (p.length > 1 ? p[1] : "0") + "." + (Integer.parseInt(p.length > 2 ? p[2].replaceAll("[^0-9]", "") : "0") + 1); } catch (Exception e) { return v + ".1"; }
     }
+    /* Sign in or Check on a Chrome ID: the demo "looks" for a few seconds and then shows it signed in */
+    private static final String[] DEMO_ACCOUNTS = { "agency@example.com", "harbourdental@example.com", "social@example.com" };
+    private final java.util.Map<String, Long> profAsked = new java.util.concurrent.ConcurrentHashMap<>();
+    void profileAsked(String id) { if (id != null && !id.isBlank()) profAsked.put(id, System.currentTimeMillis()); }
     synchronized void checkUpdate() { if (updAskedAt == 0 || System.currentTimeMillis() - updAskedAt > 10500) updAskedAt = System.currentTimeMillis(); }
 
     Demo(String version) {
@@ -542,7 +546,16 @@ final class Demo {
         s.putObject("key").put("local", false).put("localLast4", "").put("crm", companyKey.path("set").asBoolean(false));
         s.putObject("chrome").put("found", true).put("path", "").put("googleProfile", true);
         ArrayNode profs = s.putArray("profiles");
-        for (String[] c : CHROME) profs.addObject().put("id", c[0]).put("name", c[1]).put("createdAt", startedAt - 20 * DAY).put("opened", true);
+        for (int ci = 0; ci < CHROME.length; ci++) {
+            /* two made-up Chrome IDs are signed in from the start; the third shows the look that follows a sign-in */
+            String[] c = CHROME[ci];
+            long asked = profAsked.getOrDefault(c[0], 0L), now2 = System.currentTimeMillis();
+            boolean looking = asked > 0 && now2 - asked < 3500, in = ci < 2 || (asked > 0 && !looking);
+            ObjectNode o = profs.addObject().put("id", c[0]).put("name", c[1]).put("createdAt", startedAt - 20 * DAY).put("opened", true).put("checking", looking).put("signedIn", in);
+            if (in) o.putObject("google").put("state", "ok").put("account", DEMO_ACCOUNTS[ci]).put("at", asked > 0 ? asked + 3500 : startedAt - (ci + 1) * HOUR);
+            ArrayNode sites = o.putArray("sites");
+            if (ci == 0) sites.addObject().put("host", "business.google.com").put("state", "ok").put("at", startedAt - HOUR);
+        }
         s.put("platform", Shortcuts.isWindows() ? "windows" : "other").put("autostart", true);
         s.putArray("signins").addObject().put("id", "si_demo1").put("name", "Ahrefs").put("site", "ahrefs.example").put("loginUrl", "https://app.ahrefs.example/user/login").put("userHint", "se…ty").put("readable", true).put("addedAt", startedAt - 9 * DAY);
         s.putObject("computer").put("cores", 8).put("memoryMb", 16384).put("agentMemoryMb", 4096).put("freeDiskGb", 212).put("workDir", "C:\\SERP Squad Agent\\work");

@@ -1,12 +1,8 @@
 package com.serpsquad.agent;
 
-import java.awt.Color;
-import java.awt.Font;
-import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.MenuItem;
 import java.awt.PopupMenu;
-import java.awt.RenderingHints;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
 import java.awt.image.BufferedImage;
@@ -21,22 +17,14 @@ import java.util.function.Consumer;
 final class Tray {
     private Tray() {}
 
-    static BufferedImage icon(int size) {
-        BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = img.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-        g.setColor(new Color(0x1F, 0x2A, 0x44));
-        g.fillRoundRect(0, 0, size, size, size / 4, size / 4);
-        g.setColor(new Color(0x34, 0xD3, 0x99));
-        g.fillOval(size * 62 / 100, size * 12 / 100, size * 24 / 100, size * 24 / 100);
-        g.setColor(Color.WHITE);
-        g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, size * 44 / 100));
-        java.awt.FontMetrics fm = g.getFontMetrics();
-        String t = "SS";
-        g.drawString(t, (size - fm.stringWidth(t)) / 2, (size - fm.getHeight()) / 2 + fm.getAscent() + size / 16);
-        g.dispose();
-        return img;
+    static BufferedImage icon(int size) { return AppIcon.render(size); }
+
+    /** The icon at every size a notification area asks for, so a scaled-up screen gets a sharp one too. */
+    private static java.awt.Image trayImage() {
+        int[] sizes = { 16, 20, 24, 32, 40, 48, 64 };
+        java.awt.Image[] all = new java.awt.Image[sizes.length];
+        for (int i = 0; i < sizes.length; i++) all[i] = AppIcon.render(sizes[i]);
+        return new java.awt.image.BaseMultiResolutionImage(all);
     }
 
     /** Returns true when the icon was installed. Never throws. */
@@ -56,7 +44,7 @@ final class Tray {
             MenuItem quitItem = new MenuItem("Quit the agent");
             quitItem.addActionListener((e) -> quit.run());
             menu.add(quitItem);
-            TrayIcon icon = new TrayIcon(icon(64), tooltip, menu);
+            TrayIcon icon = new TrayIcon(trayImage(), tooltip, menu);
             icon.setImageAutoSize(true);
             icon.addActionListener((e) -> open.run());     // double-click on Windows
             SystemTray.getSystemTray().add(icon);

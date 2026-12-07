@@ -75,6 +75,87 @@ final class Profiles {
 
     synchronized int size() { return list.size(); }
 
+    // ---------- is somebody signed in? ----------
+
+    /* being looked at right now: not written to disk, a restart forgets it */
+    private final java.util.Set<String> checking = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    void checking(String id, boolean on) { if (on) checking.add(id); else checking.remove(id); }
+
+    /**
+     * True while a Chrome window is open with this profile folder. Chrome keeps
+     * a lock in it: on Windows a file that goes when Chrome goes; elsewhere a
+     * link that names the process, and that can outlive a Chrome that was
+     * killed, so there the process is looked up too.
+     */
+    static boolean inUse(Path dir) {
+        if (dir == null) return false;
+        if (Files.exists(dir.resolve("lockfile"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true;
+        Path lock = dir.resolve("SingletonLock");
+        if (!Files.exists(lock, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+        try {
+            String owner = Files.readSymbolicLink(lock).toString();          // "computer-name-12345"
+            long pid = Long.parseLong(owner.substring(owner.lastIndexOf('-') + 1));
+            return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+        } catch (Exception e) {
+            return true;        // not a link we can read: take Chrome's word for it
+        }
+    }
+
+    /** What the look at Google found for this Chrome ID: "ok" (an account is signed in), "signin" (nobody is) or "error". */
+    synchronized void googleResult(String id, String state, String account, String detail) {
+        ObjectNode p = find(id);
+        if (p == null) return;
+        ObjectNode g = p.putObject("google");
+        g.put("state", state).put("at", System.currentTimeMillis());
+        if (account != null && !account.isBlank()) g.put("account", Json.clip(account, 120));
+        if (detail != null && !detail.isBlank()) g.put("detail", Json.clip(detail, 200));
+        save();
+    }
+
+    /** What a channel's sign-in check found for one site in this Chrome ID. */
+    synchronized void siteResult(String id, String url, String state) {
+        ObjectNode p = find(id);
+        if (p == null || !("ok".equals(state) || "signin".equals(state))) return;
+        String host;
+        try { host = java.net.URI.create(url).getHost(); } catch (Exception e) { host = null; }
+        if (host == null || host.isBlank()) return;
+        host = host.toLowerCase().replaceFirst("^www\\.", "");
+        ObjectNode sites = p.path("sites").isObject() ? (ObjectNode) p.get("sites") : p.putObject("sites");
+        sites.putObject(host).put("state", state).put("at", System.currentTimeMillis());
+        while (sites.size() > 12) sites.remove(sites.fieldNames().next());
+        save();
+    }
+
+    /**
+     * For the application on this computer: every Chrome ID with what is known
+     * about its sign-in. The account's address stays on this computer; the CRM
+     * gets view(), which does not carry it.
+     */
+    synchronized ArrayNode status() {
+        ArrayNode out = Json.arr();
+        for (JsonNode p : list) {
+            String id = p.path("id").asText();
+            Path dir = dir(id);
+            ObjectNode o = out.addObject();
+            o.put("id", id).put("name", p.path("name").asText()).put("createdAt", p.path("createdAt").asLong()).put("opened", dir != null && Files.isDirectory(dir));
+            o.put("checking", checking.contains(id));
+            JsonNode g = p.path("google");
+            if (g.isObject()) o.set("google", g.deepCopy());
+            ArrayNode sites = o.putArray("sites");
+            boolean anyOk = "ok".equals(g.path("state").asText(""));
+            if (p.path("sites").isObject()) {
+                for (java.util.Iterator<java.util.Map.Entry<String, JsonNode>> it = p.get("sites").fields(); it.hasNext(); ) {
+                    java.util.Map.Entry<String, JsonNode> e = it.next();
+                    sites.addObject().put("host", e.getKey()).put("state", e.getValue().path("state").asText("")).put("at", e.getValue().path("at").asLong(0));
+                    if ("ok".equals(e.getValue().path("state").asText(""))) anyOk = true;
+                }
+            }
+            o.put("signedIn", anyOk);
+        }
+        return out;
+    }
+
     synchronized String add(String name) {
         String id = newId();
         list.addObject().put("id", id).put("name", Json.clip(name == null || name.isBlank() ? "Chrome profile" : name.trim(), 60)).put("dir", "chrome-profiles/" + id).put("createdAt", System.currentTimeMillis());

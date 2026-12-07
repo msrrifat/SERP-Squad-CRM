@@ -13,6 +13,9 @@ import java.nio.file.Paths;
 final class AppWindow {
     private AppWindow() {}
 
+    /** set by the demo, so its window is told apart from the real application's on the taskbar */
+    static volatile boolean demo;
+
     static String findEdge() {
         String[] candidates = {
             System.getenv("ProgramFiles(x86)") + "\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -36,6 +39,7 @@ final class AppWindow {
                 Files.createDirectories(profile);
                 new ProcessBuilder(exe, "--app=" + url, "--user-data-dir=" + profile.toAbsolutePath(), "--no-first-run", "--no-default-browser-check", "--window-size=1320,880")
                     .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                Taskbar.brand(cfg, profile, demo);      // Windows: the taskbar button shows the agent's icon, not the browser's
                 return true;
             }
         } catch (Exception ignored) { /* fall back to the default browser */ }

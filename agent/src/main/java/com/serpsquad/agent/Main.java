@@ -122,6 +122,7 @@ public final class Main {
         ui.start();
         System.out.println("Demo with sample data: " + ui.url() + "\nPress Ctrl+C (or Quit in the tray icon) to stop.");
         if (cfg.openDashboard) {
+            AppWindow.demo = true;
             AppWindow.open(cfg, ui.url());
             boolean tray = Tray.install(Shortcuts.NAME + " (demo)", () -> AppWindow.open(cfg, ui.url()), null, null, () -> System.exit(0));
             System.out.println(tray ? "Tray icon installed (Quit the agent ends the demo)." : "No tray icon on this system.");

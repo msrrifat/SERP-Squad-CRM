@@ -123,10 +123,13 @@ final class LocalUi {
                 }
                 return;
             }
-            if ("/icon.png".equals(path)) {
-                java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
-                javax.imageio.ImageIO.write(Tray.icon(192), "png", png);
-                send(ex, 200, "image/png", png.toByteArray());
+            if ("/icon.png".equals(path) || "/favicon.ico".equals(path)) {
+                /* the application's icon: the window, its taskbar button and the browser tab all take it from here */
+                if ("/favicon.ico".equals(path)) { send(ex, 200, "image/x-icon", AppIcon.ico()); return; }
+                int size = 192;
+                String q = ex.getRequestURI().getRawQuery();
+                if (q != null && q.matches("s=\\d{2,3}")) size = Math.max(16, Math.min(512, Integer.parseInt(q.substring(2))));
+                send(ex, 200, "image/png", AppIcon.png(size));
                 return;
             }
             if ("/api/ping".equals(path)) {            // no secrets: lets a second start recognise a running agent
@@ -192,6 +195,7 @@ final class LocalUi {
             if (preview) {
                 if ("pause".equals(name)) demo.setPaused(body.path("paused").asBoolean(false));
                 if ("update".equals(name)) demo.checkUpdate();
+                if ("profile".equals(name) && ("open".equals(body.path("action").asText("")) || "check".equals(body.path("action").asText("")))) demo.profileAsked(body.path("id").asText(""));
                 out.put("preview", true);
                 json(ex, 200, out);
                 return;
@@ -208,6 +212,7 @@ final class LocalUi {
                     String action = body.path("action").asText(""), id = body.path("id").asText("");
                     if ("add".equals(action)) { out.put("id", worker.profiles().add(body.path("name").asText(""))); worker.poke(); break; }
                     if ("open".equals(action)) { worker.openProfile(id, body.path("url").asText("")); break; }
+                    if ("check".equals(action)) { try { worker.requestProfileCheck(id); } catch (IllegalStateException e) { refuse(ex, 400, e.getMessage()); return; } break; }
                     if ("rename".equals(action)) { if (!worker.profiles().rename(id, body.path("name").asText(""))) { refuse(ex, 400, "Give the Chrome ID a name."); return; } worker.poke(); break; }
                     if ("remove".equals(action)) { if (!worker.profiles().remove(id)) { refuse(ex, 404, "That Chrome ID does not exist on this computer."); return; } worker.poke(); break; }
                     refuse(ex, 400, "Unknown action.");

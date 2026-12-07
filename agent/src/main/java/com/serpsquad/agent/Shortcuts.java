@@ -1,15 +1,11 @@
 package com.serpsquad.agent;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.concurrent.TimeUnit;
-import javax.imageio.ImageIO;
 
 /**
  * Makes the agent start like an application: launcher scripts that keep it
@@ -114,22 +110,15 @@ final class Shortcuts {
                 "sh.Run \"cmd /c run.bat\", 0, False",
                 "");
             Files.writeString(home.resolve(NAME + ".vbs"), vbs, StandardCharsets.UTF_8);
-            Files.write(home.resolve("agent.ico"), ico());
+            /* the icon file the shortcuts point at. When its picture changed, Windows is asked to read icons afresh,
+               because it otherwise goes on showing the one it remembers */
+            Path icoPath = home.resolve("agent.ico");
+            byte[] icon = AppIcon.ico();
+            boolean changed = Files.isRegularFile(icoPath) && !java.util.Arrays.equals(Files.readAllBytes(icoPath), icon);
+            Files.write(icoPath, icon);
+            if (changed) { try { new ProcessBuilder("ie4uinit.exe", "-show").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start(); } catch (Exception ignored) { /* the old picture stays until Windows refreshes by itself */ } }
         }
         if (isMac()) writeMacApp(home);
-    }
-
-    /** A 256 px PNG wrapped as a Windows .ico (supported since Windows Vista). */
-    private static byte[] ico() throws Exception {
-        ByteArrayOutputStream png = new ByteArrayOutputStream();
-        ImageIO.write(Tray.icon(256), "png", png);
-        byte[] data = png.toByteArray();
-        ByteBuffer b = ByteBuffer.allocate(22 + data.length).order(ByteOrder.LITTLE_ENDIAN);
-        b.putShort((short) 0).putShort((short) 1).putShort((short) 1);          // reserved, type icon, one image
-        b.put((byte) 0).put((byte) 0).put((byte) 0).put((byte) 0);              // 256 x 256, no palette
-        b.putShort((short) 1).putShort((short) 32).putInt(data.length).putInt(22);
-        b.put(data);
-        return b.array();
     }
 
     private static void writeMacApp(Path home) {

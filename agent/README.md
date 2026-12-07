@@ -55,6 +55,19 @@ tabs and no address bar, using a separate profile folder (`data/app-window`).
 Closing the window does not stop the agent. The tray icon (notification area
 on Windows, menu bar on macOS) reopens the window, pauses, or quits.
 
+**The icon.** The window, its taskbar button, the tray icon and the shortcuts
+show the same picture: the robot from the Overview screen with the SERP Squad
+mark on its chest. It is drawn by the program (`AppIcon.java`) at every size
+from 16 to 256 pixels; the mark is `src/main/resources/icon/mark.png`. On
+Windows the taskbar would show Chrome's own icon for a Chrome window, so after
+the window has opened the program tells Windows that the window belongs to the
+agent and which icon stands for it (`Taskbar.java`: a short PowerShell helper
+sets the window's application identity, icon and restart command; nothing in
+Chrome is touched). The log says whether that worked. On a computer where
+PowerShell is locked down the button keeps Chrome's icon and everything else
+works as before. `agent.ico` in the agent's folder is rewritten at every start,
+so the shortcuts follow a new picture by themselves.
+
 Screens:
 
 - **Overview**: the running task with its live steps, tokens used against the
@@ -428,8 +441,28 @@ start as not allowed; website and hours as only with approval.
 A **Chrome ID** (for example `CH-7K2Q`) is a separate Chrome profile under
 `data/chrome-profiles/<id>` that a person signed in to once: one per Google
 account or social login. Create them in the application under **Settings,
-Chrome IDs** (Add, **Sign in**, Rename, Remove). The CRM is told only the ID
-and its name.
+Chrome IDs** (Add, **Sign in**, **Check**, Rename, Remove). The CRM is told
+only the ID and its name.
+
+**Signed in or not.** Each Chrome ID in that list says what the program found:
+
+- a green dot and **Signed in**, with the Google account's address and the
+  sites a channel check found signed in;
+- **Not signed in** when no Google account is signed in;
+- **Not signed in yet** before its Chrome window was ever opened, **Not
+  checked yet** for a Chrome ID from an earlier version, **Checking the
+  sign-in…** while it looks.
+
+The look happens by itself when the Chrome window opened with **Sign in** is
+closed, and at once with **Check**: the program opens the Chrome ID at Google's
+account address for a few seconds and notes where the browser ends up (the
+account page: signed in; the sign-in page: not). Nothing is clicked or typed
+and no Claude call is made. The account's address is read for this list only;
+it stays in `data/browser-profiles.json` on this computer and is not sent to
+the CRM or to Claude. A look waits while a task is running, and is refused
+while a Chrome window with that Chrome ID is still open. A Chrome ID used only
+for another site (a social login) shows **Signed in** once that channel's
+**Check sign-in** in the project's Work setup has passed.
 
 In the CRM (or in this application when the device manages settings) each
 project's **Work setup** names its working channels and the Chrome ID for
@@ -740,7 +773,7 @@ than 45 days, and a log that has grown past 20 MB, are removed at start.
 | `config.json` | CRM address, device token, this computer's own Claude key if one was saved, Chrome path, dashboard port. Keep it private |
 | `data/history.json` | The last tasks this computer ran, for the dashboard |
 | `data/sync/current/` | Synced playbooks, `settings.json`, `tools.json`, `rev.txt` |
-| `data/chrome-profiles/<Chrome ID>/`, `data/browser-profiles.json` | The signed-in Chrome profiles and their list |
+| `data/chrome-profiles/<Chrome ID>/`, `data/browser-profiles.json` | The signed-in Chrome profiles and their list, with what the last look at each sign-in found |
 | `data/chrome-web/` | The clean Chrome profile for the open web |
 | `data/screenshots/` | A screenshot of the final browser state of each browser task |
 | `data/checkpoints/` | Where the running task stands, so it can be carried on after a power cut. Emptied when the run ends |

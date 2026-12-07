@@ -911,6 +911,45 @@ final class Browser implements AutoCloseable {
         return out;
     }
 
+    /**
+     * Is a Google account signed in to this Chrome ID? Opens Google's own
+     * account address: it leads on to the account page when somebody is signed
+     * in and stays on the sign-in page when nobody is. Only where the browser
+     * ends up is looked at, and the address of the signed-in account is read
+     * for the list of Chrome IDs on this computer. Nothing is clicked or
+     * typed, no Claude call is made, and the account page is left at once.
+     * Returns state (ok, signin or error), account and a short detail.
+     */
+    ObjectNode googleAccount() {
+        ObjectNode out = Json.obj();
+        try {
+            ensureStarted();
+            ObjectNode p = Json.obj();
+            p.put("url", "https://accounts.google.com/");
+            JsonNode r = send("Page.navigate", p);
+            if (r.hasNonNull("errorText") && !r.path("errorText").asText("").isBlank()) throw new BrowserException("Google could not be opened: " + r.path("errorText").asText());
+            settle(3000);
+            String host = hostOf(currentUrl());
+            if (host.equals("myaccount.google.com")) {
+                String account = "";
+                try {
+                    account = eval("(function(){var a=document.querySelector('a[aria-label*=\"@\"]');var t=a?(a.getAttribute('aria-label')||''):'';var m=t.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);return m?m[0]:''})()").asText("");
+                } catch (BrowserException ignored) { /* signed in all the same; the address is only for show */ }
+                out.put("state", "ok").put("account", Json.clip(account, 120)).put("detail", "A Google account is signed in.");
+                ObjectNode away = Json.obj();
+                away.put("url", "about:blank");
+                try { send("Page.navigate", away); } catch (BrowserException ignored) { /* the window is closed next */ }
+            } else if (host.startsWith("accounts.google.")) {
+                out.put("state", "signin").put("detail", "No Google account is signed in.");
+            } else {
+                out.put("state", "error").put("detail", "Google sent the browser to " + (host.isEmpty() ? "another address" : host) + ", so the sign-in could not be told.");
+            }
+        } catch (BrowserException e) {
+            out.put("state", "error").put("detail", Json.clip(e.getMessage(), 200));
+        }
+        return out;
+    }
+
     /** Ask Chrome to quit the normal way, so it writes its cookies and settings to disk first. */
     private void quitChrome() {
         try {
